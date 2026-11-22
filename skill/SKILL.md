@@ -100,7 +100,7 @@ ask Mike to look at his phone, then run it again.
 
 **Locked: iPhone Mirroring.**
 
-- `open -a "iPhone Mirroring"`, wait a few seconds, then `computercub shot "iPhone Mirroring"`.
+- `open -g -a "iPhone Mirroring"` (`-g` keeps it behind Mike's window), wait a few seconds, then `computercub shot "iPhone Mirroring"`.
   The window exposes nothing to Accessibility, so `snap` gives no refs and shots are how you read it.
 - Drive it with positions from its last shot, in that picture's pixels: `computercub click "iPhone Mirroring" x y`,
   `computercub swipe "iPhone Mirroring" x y x2 y2`, and `computercub type "iPhone Mirroring" "text" [--submit]` after
@@ -112,13 +112,17 @@ ask Mike to look at his phone, then run it again.
   anything with a line break, and characters that aren't on a US keyboard go in as a paste instead, in one call, with
   Mike's clipboard put back after. So send a whole multi-line message in one `type`, not a call per line. `press`
   works on the phone too: `cmd+a` then `delete` clears a field.
+- Typed text only gets through while the phone has a text link open to its focused field, which the mirror sometimes
+  doesn't get, while taps still work. `type` checks first: "Typed it on the phone" means the field changed. "Not typed:
+  ... no text link" means nothing was sent: tap the field and type again, and if the cursor already shows, quit the mirror,
+  reopen it with `open -g -a`, focus the field and type again. Where a tap does the job (an app icon, a suggestion), tap.
 - Only one agent at a time on the phone. If an answer says "Heads up: another … session used this window", another
   thread is driving it (or relaunching apps on it), and taps will land on its screens, not yours. Stop and tell Mike.
 - `swipe` is a finger drag: it pages the home screen and works sideways swipes and sliders, but a drag doesn't scroll
   a list on the phone (iOS treats a pointer drag as a drag, as on an iPad). For lists use
   `computercub scroll "iPhone Mirroring" down` (or `up`), about 40% of a screen each, from the background in about
   8 seconds. If that doesn't move the phone it borrows Mike's pointer for about a second, but only while he's away;
-  otherwise it says so, and you take a shot and try again.
+  otherwise it says so, and you take a shot and try again. Spotlight's results don't scroll this way; tap one instead.
   Start swipes on an empty spot: if the drag doesn't take, the phone sees a tap where it started.
 - Each one answers without saying what changed, so take a new shot after it. Look before tapping again, since a tap that
   worked can take a moment to show, and repeating it lands on whatever's there now. The first gesture after it

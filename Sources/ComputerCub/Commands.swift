@@ -339,7 +339,11 @@ final class Commands {
         if desk.lastLines[win.id] == nil { desk.lastLines[win.id] = Snapshot.lines(win, desk) }
         let earlier = sheetElsewhere(win)
         let shared = desk.sharedWith(win)
-        var out = [try body()]
+        var out: [String]
+        do { out = [try body()] } catch let e as CubError where shared != nil {
+            // Refused or failed: the warning that another agent is on this window still matters.
+            throw CubError(e.description + "\n" + shared!, restart: e.restart)
+        }
         usleep(250_000)
         if win.el.isAlive {
             var lines = Snapshot.lines(win, desk)
@@ -551,13 +555,8 @@ final class Commands {
     private func type(window target: String, _ text: String, submit: Bool, front: Bool) throws -> String {
         let win = try desk.window(target)
         return try acting(win) {
+            if win.isMirroring { return try typeOnMirror(win, text, submit: submit, front: front) }
             if !front { Input.focusBehind(win) }
-            if win.isMirroring { Input.wakeKeys(win) }
-            if win.isMirroring && Self.pastes(text) {
-                try pasteOnPhone(text, win: win)
-                if submit { try Input.key("return", pid: win.pid, modifierKeys: true) }
-                return "Pasted it on the phone\(submit ? " and pressed Return" : "")."
-            }
             let remote = win.isRemoteCanvas
             let shifted = text.contains { Input.usKey($0)?.shift == true }
             if remote {
@@ -580,6 +579,93 @@ final class Commands {
             }
             return "Sent the keys to the window\(moved ? " in front" : "")\(submit ? " and pressed Return" : "")."
         }
+    }
+
+    // iPhone Mirroring passes typed text on only through a text link the phone opens to its
+    // focused field (see MirrorText), and drops keys when there's none. On 22 Nov the link
+    // the phone opened as the mirror connected closed two seconds later, none opened when
+    // Spotlight's field took focus or was tapped twice, and three `type`s said "Sent the
+    // keys" with nothing on the phone. So the link is checked first, and nothing is sent
+    // without one; the mirror logs each change to the phone's field, so that says whether
+    // the text went in. Without the log to go on, it sends and says it can't tell.
+    private func typeOnMirror(_ win: Win, _ text: String, submit: Bool, front: Bool) throws -> String {
+        var link = mirrorLog(win.pid, since: "30m").map(MirrorText.link) ?? .unknown
+        // A field tapped a moment ago may not have opened its link yet.
+        if link == .closed {
+            usleep(700_000)
+            if mirrorLog(win.pid, since: "10s").map(MirrorText.link) == .open { link = .open }
+        }
+        if link == .closed {
+            throw CubError("Not typed: iPhone Mirroring has no text link open to a field on the phone, so it would drop the keys (taps and cmd+1/2/3 still work). "
+                + "If the field isn't focused, tap it and type again. If it is (the cursor shows), the mirror has lost its link: quit it "
+                + "(`osascript -e 'quit app \"iPhone Mirroring\"'`), reopen it in the background with `open -g -a \"iPhone Mirroring\"`, "
+                + "wait for it to connect, then focus the field and type again. Nothing was sent.")
+        }
+        // Return goes the way the text did, with the mirror told it has focus again, since
+        // checking the log takes a moment and --front has handed the front back by then.
+        func pressReturn() throws {
+            if !front { Input.focusBehind(win) }
+            try Input.toWindow(win, front: front) { to in try Input.key("return", pid: to, modifierKeys: true) }
+        }
+        if text.isEmpty {
+            guard submit else { return "Nothing to type." }
+            try pressReturn()
+            return "Pressed Return on the phone."
+        }
+        if !front { Input.focusBehind(win) }
+        Input.wakeKeys(win)
+        let started = Date()
+        let pasted = Self.pastes(text)
+        if pasted {
+            try pasteOnPhone(text, win: win)
+        } else {
+            try Input.toWindow(win, front: front) { to in try Input.typeByKey(text, pid: to) }
+        }
+        let and = submit ? " and pressed Return" : ""
+        // Changed, not changed, or nil when the log couldn't be read, which says nothing either way.
+        var landed: Bool? = false
+        for _ in 0..<3 where landed == false {
+            usleep(250_000)
+            landed = mirrorLog(win.pid, since: "15s").map { MirrorText.changed(ndjson: $0, after: started) }
+        }
+        guard let landed else {
+            if submit { try pressReturn() }
+            return "\(pasted ? "Pasted it" : "Sent the keys") to the phone\(and), but couldn't read iPhone Mirroring's log to tell whether it went in. Take a shot to check."
+        }
+        guard landed else {
+            throw CubError("Not typed, as far as I can tell: the phone's field didn't change after the \(pasted ? "paste" : "keys")"
+                + "\(submit ? ", so Return wasn't pressed" : ""). Take a shot: if the field's still empty, tap it and type again, and if that "
+                + "fails too, quit iPhone Mirroring and reopen it with `open -g -a \"iPhone Mirroring\"`.")
+        }
+        if submit { try pressReturn() }
+        return "\(pasted ? "Pasted it" : "Typed it") on the phone\(and). Take a shot to check it reads right."
+    }
+
+    // The mirror's text-link log lines from the last `window` (30m, 15s), oldest first, from
+    // `log show` (about a second), or nil when it can't be read within a few seconds.
+    private func mirrorLog(_ pid: pid_t, since window: String) -> String? {
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: "/usr/bin/log")
+        p.arguments = ["show", "--last", window, "--style", "ndjson",
+                       "--predicate", "processID == \(pid) AND subsystem == \"com.apple.screensharing\" AND category == \"RTI\""]
+        let out = Pipe()
+        p.standardOutput = out
+        p.standardError = FileHandle.nullDevice
+        let exited = DispatchSemaphore(value: 0)
+        p.terminationHandler = { _ in exited.signal() }
+        guard (try? p.run()) != nil else { return nil }
+        // Read as it comes, so a full pipe can't hold it up, and give up on it after 4 seconds.
+        final class Box: @unchecked Sendable { var data = Data() }
+        let box = Box(), read = DispatchSemaphore(value: 0)
+        DispatchQueue.global().async { box.data = out.fileHandleForReading.readDataToEndOfFile(); read.signal() }
+        let deadline = DispatchTime.now() + 4
+        guard exited.wait(timeout: deadline) == .success else {
+            p.terminate()
+            if exited.wait(timeout: .now() + 0.5) == .timedOut { kill(p.processIdentifier, SIGKILL) }
+            return nil
+        }
+        guard read.wait(timeout: max(deadline, .now() + 0.5)) == .success, p.terminationStatus == 0 else { return nil }
+        return String(data: box.data, encoding: .utf8)
     }
 
     // Text that goes faster and safer as a paste than as keys: long text (each key is a round
