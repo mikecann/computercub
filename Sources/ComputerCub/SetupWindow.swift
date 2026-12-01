@@ -45,6 +45,9 @@ final class SetupModel: ObservableObject {
     private var timer: Timer?
 
     func start() {
+        // show() starts it again while the window's already open (`computercub setup`
+        // twice), and the old timer would tick on for good.
+        stop()
         refresh()
         // Scheduled on the main run loop, so it refreshes on the main thread.
         timer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in self?.refresh() }
