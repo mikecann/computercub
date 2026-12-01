@@ -26,7 +26,8 @@ ComputerCub: computer use for your Mac. Agents use its apps through the Accessib
                                               also lists its links' addresses
   computercub click <ref> [--double] [--mouse] [--pointer]
                                               --mouse sends a click to the window, pointer
-                                              untouched; --pointer uses the real one
+                                              untouched; --pointer uses the real one and
+                                              leaves the window in front
   computercub click <window> <x> <y> [--double] [--pointer]
                                               for windows with no refs: a spot in the window's
                                               last shot, in that picture's pixels
@@ -46,24 +47,30 @@ ComputerCub: computer use for your Mac. Agents use its apps through the Accessib
                                               window stays in the background: cmd shortcuts
                                               press their menu item. Where keys can't reach it,
                                               it says so; --front brings it forward.
-                                              Quote keys with [ ] ? or *: 'cmd+[' (zsh globs them)
+                                              Quote keys with [ or ]: 'cmd+[' (zsh globs them).
+                                              ? is shift+/, * is shift+8
   computercub menu <app> [File > New Window]  list an app's menus, or pick an item
-  computercub scroll <ref|window> [up|down]   bring an element into view, or page a scroll area.
+  computercub scroll <ref|window> [up|down] [--front]
+                                              bring an element into view, or page a scroll area.
                                               With no scroll area (GPUI apps), wheel scrolls
                                               sent to the window, pointer untouched. In a window
-                                              with no refs (a phone), see the phone notes.
-                                              Screen Sharing: [up|down] [x y] over that spot
+                                              with no refs (iPhone Mirroring), flicks from the
+                                              background, about 40% a go; the real pointer only
+                                              if they miss and \(userName)'s been away 2 min.
+                                              Screen Sharing: [up|down] [x y] over that spot,
+                                              with the real pointer (--front while he's here)
   computercub drag <ref> <ref|window>         a real mouse drag, e.g. a file onto a folder
   computercub move <window> <x> <y> [w h]     move (and resize) a window, in points from the
                                               main display's top-left corner
-  computercub shot <window|ref> [--max 1600]  window-only PNG; prints the path, deleted after
-                                              an hour
+  computercub shot <window|ref> [--max 1600]  window-only PNG; prints the path and size,
+                                              deleted after an hour. --max is for whole windows
   computercub handoff <window> <message> [--wait 300]
                                               brings the window up with an "Over to you" panel,
                                               for sign-ins, passkeys and anything else that only
                                               the person at the Mac should do
   computercub resume                          after \(userName) clicks stop on a window's
-                                              marker, carry on there; only when they say so
+                                              marker: lifts every stop, on all windows; only
+                                              when they say so. A stop lapses after 30 min
   computercub phone [status|stop]             \(userName)'s iPhone through its own helper (needs it
                                               unlocked); shot, click, swipe, scroll, type and
                                               press take `phone` as the window. --long on click
@@ -187,7 +194,7 @@ final class Commands {
     private func doctor() -> String {
         var out = [
             "Accessibility: " + (AXIsProcessTrusted() ? "on" : "off. System Settings › Privacy & Security › Accessibility, turn on ComputerCub"),
-            "Screen Recording: " + (CGPreflightScreenCaptureAccess() ? "on" : "off, only needed for `computercub shot`. System Settings › Privacy & Security › Screen & System Audio Recording, turn on ComputerCub"),
+            "Screen Recording: " + (CGPreflightScreenCaptureAccess() ? "on" : "off, needed for `computercub shot`, clicks at a position in a window with no refs, and checking a scroll landed. System Settings › Privacy & Security › Screen & System Audio Recording, turn on ComputerCub"),
             "Screen: " + (screenLocked ? "locked, so no windows can be seen or used until \(userName) unlocks" : "unlocked"),
             "Running from: \(Bundle.main.bundlePath) (pid \(getpid()))",
             "Displays:",
@@ -1094,7 +1101,8 @@ final class Commands {
                 // about 40% of the window. Nothing says whether they land, so look at the window
                 // after the first, and borrow the pointer if the picture didn't move (the phone
                 // still connecting, or a macOS that stops this).
-                if let before = Shot.thumb(win) {
+                let before = Shot.thumb(win)
+                if let before {
                     Input.focusBehind(win)
                     Input.post(wheel: lines, at: mid, in: win)
                     usleep(300_000)
@@ -1108,6 +1116,12 @@ final class Commands {
                     }
                 }
                 if Input.mikeActive() {
+                    // Without Screen Recording there's no picture to check, so nothing was sent.
+                    if before == nil {
+                        throw CubError("Without Screen Recording I can't see whether a scroll sent from the background lands, so I didn't send one. "
+                            + "Scrolling with the real pointer would take \(userName)'s mouse, and he's using the Mac, so I didn't do that either. "
+                            + "Turn on Screen Recording for ComputerCub (computercub doctor), or wait until he's been away a couple of minutes.")
+                    }
                     throw CubError("The phone didn't move with a scroll sent from the background (it may be at the end of the list, or still connecting). "
                         + "Scrolling it with the real pointer would take \(userName)'s mouse, and he's using the Mac, so I didn't. "
                         + "Take a shot to check, try the scroll again, or wait until he's been away a couple of minutes.")

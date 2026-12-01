@@ -133,6 +133,6 @@ ask Mike to look at his phone, then run it again.
 - Quit it when you're done: `osascript -e 'quit app "iPhone Mirroring"'`.
 
 The window you're in shows Mike a blue outline with a bear peering over it. If a command says he
-clicked stop, stop and ask him. Run `computercub resume` only once he says carry on.
+clicked stop, stop and ask him. Run `computercub resume` only once he says carry on (it lifts every stop, on all windows).
 
 Ask Mike before posting, sending, buying, deleting or changing settings or accounts.

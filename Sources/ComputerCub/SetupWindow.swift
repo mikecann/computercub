@@ -113,7 +113,7 @@ struct SetupView: View {
                               action: model.allowAccessibility)
                 Divider()
                 PermissionRow(state: s.screenRecording, title: "Screen Recording",
-                              why: "Only for screenshots of one window. Optional, and they never leave this Mac.",
+                              why: "For screenshots of one window, which clicks in iPhone Mirroring also need. Optional, and they never leave this Mac.",
                               action: model.allowScreen)
             }
             .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 10))
