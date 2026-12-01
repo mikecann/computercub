@@ -46,11 +46,9 @@ final class Desktop {
     private var windowsByRef: [String: (pid: pid_t, id: CGWindowID)] = [:]
     private var elementRefs: [AXKey: String] = [:]
     private var elementsByRef: [String: (el: AXUIElement, window: CGWindowID, pid: pid_t)] = [:]
-    private var nextWindow = 1, nextElement = 1
-    // Element refs can't survive a restart, but their numbers mustn't be reused either, or
-    // an agent's old e57 would click whatever got e57 next. Numbers are reserved in blocks
-    // so the file isn't written for every element.
-    private var reservedElements = 0, firstElement = 1
+    private var nextWindow = 1
+    // Never reused across restarts: see ElementNumbers.
+    private var elementNumbers = ElementNumbers()
     private var webTurnedOn: Set<pid_t> = []
     var lastLines: [CGWindowID: [String]] = [:]
     // How each window's last shot maps onto it, for clicks at a position in the picture.
@@ -85,8 +83,7 @@ final class Desktop {
               let saved = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let refs = saved["refs"] as? [String: [Int]] else { return }
         nextWindow = saved["next"] as? Int ?? 1
-        nextElement = saved["reservedElements"] as? Int ?? 1
-        firstElement = nextElement
+        elementNumbers = ElementNumbers(saved: saved["reservedElements"] as? Int)
         // Only windows that are still open; the rest would just pile up.
         let open = Set((CGWindowListCopyWindowInfo([.optionAll], kCGNullWindowID) as? [[String: Any]] ?? [])
             .compactMap { $0[kCGWindowNumber as String] as? Int })
@@ -99,7 +96,7 @@ final class Desktop {
 
     private func saveRefs() {
         let refs = windowsByRef.mapValues { [Int($0.pid), Int($0.id)] }
-        let json: [String: Any] = ["next": nextWindow, "reservedElements": reservedElements, "refs": refs]
+        let json: [String: Any] = ["next": nextWindow, "reservedElements": elementNumbers.reserved, "refs": refs]
         guard let data = try? JSONSerialization.data(withJSONObject: json) else { return }
         try? data.write(to: Self.refsFile, options: .atomic)
     }
@@ -131,12 +128,9 @@ final class Desktop {
             elementsByRef[old] = (el, win.id, win.pid)
             return old
         }
-        let r = "e\(nextElement)"
-        nextElement += 1
-        if nextElement > reservedElements {
-            reservedElements = nextElement + 500
-            saveRefs()
-        }
+        let (n, save) = elementNumbers.mint()
+        let r = "e\(n)"
+        if save { saveRefs() }
         elementRefs[key] = r
         elementsByRef[r] = (el, win.id, win.pid)
         return r
@@ -144,7 +138,7 @@ final class Desktop {
 
     func lookup(_ ref: String) throws -> (el: AXUIElement, win: Win) {
         guard let e = elementsByRef[ref] else {
-            if let n = Int(ref.dropFirst()), n < firstElement {
+            if let n = Int(ref.dropFirst()), n < elementNumbers.first {
                 throw CubError("\(ref) is from before ComputerCub restarted, so it's gone. Take another look with `computercub snap`.")
             }
             throw CubError("No element \(ref). Refs come from `computercub snap`.")
