@@ -982,8 +982,11 @@ final class Commands {
                 // Listing is fine, but a pick here would run with no window to show what it
                 // did, on a Mac nobody's watching.
                 if screenLocked { throw CubError(ScreenLock.refusal(user: userName)) }
-                // Menu items press fine without opening the menu.
-                if let win = try? desk.window(app.localizedName ?? appQuery) {
+                // Menu items press fine without opening the menu. Only an app with no windows
+                // gets the press without one: a stop from Mike on the window it would use has
+                // to refuse it, and `try?` swallowed that and pressed the item anyway.
+                if !desk.windows(of: app).isEmpty {
+                    let win = try desk.window(app.localizedName ?? appQuery)
                     return try acting(win) {
                         Input.focus(win)
                         item.perform(kAXPressAction)
