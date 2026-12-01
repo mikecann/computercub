@@ -409,11 +409,7 @@ final class Commands {
                 return "Opened \(ref)."
             }
             if pointer {
-                // A borrow like any other: Mike's keys held meanwhile and his app handed back
-                // after, or his next keys go to this window. Here, not in Input.click, which
-                // typeKeys already calls inside one, and a second hold would replay his keys
-                // into this window.
-                try Input.inFront(win) { try Input.click(el, in: win, double: double) }
+                try Input.click(el, in: win, double: double)
                 return "\(double ? "Double-clicked" : "Clicked") \(ref) with \(userName)'s pointer."
             }
             if mouse || double {
@@ -1212,11 +1208,11 @@ final class Commands {
         let dest = to.range(of: #"^e\d+$"#, options: .regularExpression) != nil ? try desk.lookup(to) : nil
         let destWin = dest == nil ? try desk.window(to) : nil
         return try acting(win) {
+            // Scrolled into view first, through Accessibility, which needs no borrow: inside
+            // one, every second counts against KeyHold's 5 (Gemini's review, 1 Dec 2026).
+            Input.reveal(src, in: win)
             try Input.inFront(win) {
-                Input.bringForward(win)
-                usleep(300_000)
                 // Points come after raising and scrolling, which both move things.
-                Input.reveal(src, in: win)
                 guard Input.shown(src, in: win), let a = grabPoint(src) else { throw CubError("\(from) is out of view. Not dragging.") }
                 let b: CGPoint
                 if let dest {
