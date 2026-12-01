@@ -30,7 +30,7 @@ enum Shot {
                 // Older clients also understand this refusal without trying to restart us.
                 throw CubError("Private service is missing Screen Recording access. Stop and report it to the owning host.")
             }
-            throw CubError("ComputerCub needs Screen Recording for screenshots: System Settings › Privacy & Security › Screen & System Audio Recording, turn on ComputerCub. Everything else works without it.", restart: mayRestartForGrant())
+            throw CubError("ComputerCub needs Screen Recording for screenshots: System Settings › Privacy & Security › Screen & System Audio Recording, turn on ComputerCub. Everything else works without it. Once it's on, the next shot restarts ComputerCub to pick it up (at most once a minute).", restart: mayRestartForGrant())
         }
         guard win.id != 0 else { throw CubError("Can't find that window's id, so can't capture it.") }
 
@@ -120,7 +120,9 @@ enum Shot {
 
     private static func mayRestartForGrant(now: Date = Date()) -> Bool {
         let last = (try? String(contentsOf: grantAsked, encoding: .utf8)).flatMap { Double($0) }.map { Date(timeIntervalSince1970: $0) }
-        guard ScreenGrant.shouldRestart(lastAsked: last, now: now, window: 5 * 60) else { return false }
+        // A minute, not more: the first ask comes before the grant (that's how agents find it's
+        // off), so a longer wait kept the restart from the shot after Mike turned it on.
+        guard ScreenGrant.shouldRestart(lastAsked: last, now: now, window: 60) else { return false }
         try? String(now.timeIntervalSince1970).write(to: grantAsked, atomically: true, encoding: .utf8)
         return true
     }
