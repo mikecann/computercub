@@ -993,7 +993,7 @@ final class Commands {
                 // gets the press without one: a stop from Mike on the window it would use has
                 // to refuse it, and `try?` swallowed that and pressed the item anyway.
                 if !desk.windows(of: app).isEmpty {
-                    let win = try desk.window(app.localizedName ?? appQuery)
+                    let win = try desk.window(of: app)
                     return try acting(win) {
                         Input.focus(win)
                         item.perform(kAXPressAction)

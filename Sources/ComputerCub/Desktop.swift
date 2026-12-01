@@ -245,6 +245,14 @@ final class Desktop {
         return try marked(preferFocused(wins, app))
     }
 
+    // The window of this very app that keys and menus go to, as `window(_:)` picks it for
+    // an app name: menu has the app already, and a name can be shared or hold a colon.
+    func window(of app: NSRunningApplication) throws -> Win {
+        let wins = windows(of: app)
+        guard !wins.isEmpty else { throw CubError("\(app.localizedName ?? "That app") has no windows open (on this Space).") }
+        return try marked(preferFocused(wins, app))
+    }
+
     // Every command that uses a window comes through here, so this is where the window
     // gets its "agent at work" mark, and where a stop from Mike is enforced.
     private func marked(_ w: Win) throws -> Win {
