@@ -8,7 +8,7 @@ API. README.md has the why and the shape; this is for working on it.
   an AX tree into ref lines and diffs; `Desktop.swift` holds refs, windows and app lookup;
   `Input.swift` keys and mouse; `Shot.swift` ScreenCaptureKit; `Handoff.swift` the panel.
 - Build small: `swift build` (debug, about 15 s) while iterating. `./scripts/install.sh`
-  makes the signed release app. The M5 is often under heavy load, so prefix with `nice`.
+  makes the signed release app. The M5 is often under heavy load, so prefix builds and tests with `taskpolicy -b`.
 - To test without touching ComputerCub.app or the agents using it, give the debug build its
   own folder: `export COMPUTERCUB_HOME=/tmp/cub-dev`, start `.build/debug/computercub serve`
   in the background, and use `.build/debug/computercub` against it (same env). It borrows
