@@ -197,6 +197,8 @@ enum Input {
     // drawn by a helper process too, with nothing in Accessibility to give that away.
     @discardableResult
     static func toWindow(_ win: Win, front: Bool, _ body: (pid_t?) throws -> Void) throws -> Bool {
+        // This call's, not one before it (Gemini's review, 1 Dec 2026).
+        frontChanged = false
         if (win.el.attr(kAXMinimizedAttribute) as? Bool) == true {
             throw CubError("That window is minimised, so keys would go to another one. Not sending them.")
         }
@@ -242,7 +244,6 @@ enum Input {
             }
             let outer = keysFor
             keysFor = win.pid
-            frontChanged = false
             defer { keysFor = outer }
             try body(nil)
         }
@@ -417,7 +418,12 @@ enum Input {
         usleep(150_000)
         defer {
             usleep(250_000)
-            if let previous, previous.processIdentifier != win.pid {
+            let mine = previous?.processIdentifier
+            // An app he brought forward meanwhile is where he is now: not taken off him
+            // to hand back the one he left, and his held keys are for it.
+            let then = NSWorkspace.shared.frontmostApplication?.processIdentifier
+            let movedOn = then != nil && then != win.pid && then != mine
+            if let previous, previous.processIdentifier != win.pid, !movedOn {
                 // AXFrontmost reports success here but macOS often ignores it, leaving
                 // the window's app in front. activate() is what actually hands it back.
                 AXUIElementCreateApplication(previous.processIdentifier).set(kAXFrontmostAttribute, kCFBooleanTrue)
@@ -431,15 +437,13 @@ enum Input {
             // do they go to his app's process instead (dropped with no app of his to go back
             // to), so they never land in the borrowed window.
             let held = hold?.release() ?? []
-            let mine = previous?.processIdentifier
             let front = NSWorkspace.shared.frontmostApplication?.processIdentifier
             let stuck = front == win.pid && mine != win.pid
             for e in held {
                 if !stuck { e.post(tap: .cghidEventTap) } else if let mine { e.postToPid(mine) }
             }
-            // His keys, or an app other than ours and his old one in front, say he's back.
-            let other = front != nil && front != win.pid && front != mine
-            presence.borrowEnded(at: Date(), humanBefore: human, backDuring: !held.isEmpty || other)
+            // His keys, or an app of his brought forward, say he's back.
+            presence.borrowEnded(at: Date(), humanBefore: human, backDuring: !held.isEmpty || movedOn)
         }
         return try body()
     }
