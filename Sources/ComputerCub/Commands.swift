@@ -99,8 +99,10 @@ final class Commands {
                 DispatchQueue.main.async { SetupWindowController.shared.show() }
                 return Reply(ok: true, out: "Opened ComputerCub's setup window.")
             case "quit":
-                // Hand Chrome back its normal accessibility mode before going.
-                work.sync { desk.relaxWeb(idleFor: 0) }
+                // Hand Chrome back its normal accessibility mode before going, and stop the
+                // phone helper: a child process outlives us, and the next run only adopts it,
+                // so nothing would ever stop it.
+                work.sync { desk.relaxWeb(idleFor: 0); _ = Phone.shared.stop() }
                 DispatchQueue.global().asyncAfter(deadline: .now() + 0.2) { exit(0) }
                 return Reply(ok: true, out: "ComputerCub stopped.")
             case "resume":

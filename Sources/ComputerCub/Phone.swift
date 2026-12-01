@@ -258,7 +258,8 @@ final class Phone {
         if helper != nil, Date().timeIntervalSince(lastUse) > 15 * 60 { _ = stop() }
     }
 
-    private func stop() -> String {
+    // Also from `quit`, on the work queue.
+    func stop() -> String {
         let had = helper != nil
         helper?.terminate()
         helper = nil
