@@ -37,6 +37,20 @@ enum Service {
 
     private static func listen() throws {
         try FileManager.default.createDirectory(at: Paths.support, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        // Only a socket nobody answers on is ours to take (SocketClaim). A second `serve` (the
+        // README's old dev steps ran the debug build without COMPUTERCUB_HOME) unlinked the
+        // live one and took over, then quit, leaving the installed app running but
+        // unreachable, so every client failed to start another. A restart can race the old
+        // copy on its way out (Client.restart waits for it to go; Setup's Restart only sleeps
+        // a second), so it gets half a second.
+        let free = SocketClaim.mayTake(answers: {
+            let fd = Client.connect()
+            if fd >= 0 { close(fd) }
+            return fd >= 0
+        }, pause: { _ = usleep(100_000) })
+        guard free else {
+            throw CubError("Another ComputerCub is already serving \(Paths.socket), so this one isn't taking it over. Give this one its own folder with COMPUTERCUB_HOME (see AGENTS.md), or stop that one first.")
+        }
         unlink(Paths.socket)
         let fd = socket(AF_UNIX, SOCK_STREAM, 0)
         guard fd >= 0 else { throw CubError("Couldn't make a socket.") }
@@ -150,7 +164,8 @@ enum Client {
         return r.ok ? 0 : 1
     }
 
-    private static func connect() -> Int32 {
+    // Also Service.listen's check for a live service.
+    fileprivate static func connect() -> Int32 {
         let fd = socket(AF_UNIX, SOCK_STREAM, 0)
         guard fd >= 0 else { return -1 }
         var addr = sockaddr_un(path: Paths.socket)

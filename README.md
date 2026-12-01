@@ -108,13 +108,15 @@ For Chrome and other Chromium browsers it asks for their web accessibility tree,
 
 ```bash
 swift build
-.build/debug/computercub serve &      # the debug build as the background app
-computercub doctor                    # the installed command talks to it
-computercub quit
+export COMPUTERCUB_HOME=/tmp/cub-dev  # its own socket and refs, beside the installed app
+.build/debug/computercub serve &      # the debug build as a background service
+.build/debug/computercub doctor       # talks to it (same env)
+.build/debug/computercub quit         # stops just that one
+unset COMPUTERCUB_HOME
 ./scripts/install.sh            # the signed release app
 ```
 
-Running the debug build as the service from your terminal borrows your terminal's permissions, which saves granting them to every build. `AGENTS.md` has more for agents working on it.
+Running the debug build as the service from your terminal borrows your terminal's permissions, which saves granting them to every build. Without `COMPUTERCUB_HOME` it would share the installed app's socket, so it refuses to start while that's running. `AGENTS.md` has more for agents working on it.
 
 For isolated checks with a signed app under an already-authorized GUI host, follow the
 [private-service recipe](skill/references/private-service.md). It keeps the bundle intact,
