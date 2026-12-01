@@ -45,11 +45,27 @@ enum Input {
         if let pid { e.postToPid(pid) } else { e.post(tap: .cghidEventTap) }
     }
 
+    // While toWindow sends keys system-wide, the app that has to stay in front for them.
+    // toWindow checks once, but a click of Mike's or an app activating itself can change
+    // the front app mid-way, and the rest of the text (and Return) then went into his app.
+    // So every key checks first, before any of its events go: typeKeys has done that since
+    // 2c812df, but `type <window>`, `press` and the mirror's typing didn't. Keys posted to
+    // a pid go to that app whatever's in front, so they don't check.
+    private static var keysFor: pid_t?
+
+    private static func checkFront(_ pid: pid_t?) throws {
+        guard pid == nil, let want = keysFor, NSWorkspace.shared.frontmostApplication?.processIdentifier != want else { return }
+        let now = NSWorkspace.shared.frontmostApplication?.localizedName ?? "Another app"
+        let mine = NSRunningApplication(processIdentifier: want)?.localizedName ?? "the window"
+        throw CubError("Stopped: \(now) came to the front, so the rest wasn't typed (it would have gone there). A snap or shot of \(mine) shows what did go in.")
+    }
+
     // modifierKeys also presses and lets go of the modifiers themselves, as a keyboard does.
     // iPhone Mirroring needs that for cmd: it passes keys on to the phone as a hardware
     // keyboard, and cmd+a with only the flag set arrived as a plain "a".
     static func key(_ combo: String, pid: pid_t?, modifierKeys: Bool = false) throws {
         let (code, parsed) = try parse(combo)
+        try checkFront(pid)
         let flags = modifierKeys ? parsed.withLeftKeys : parsed
         let src = CGEventSource(stateID: .hidSystemState)
         guard let down = KeyEvent.key(code, down: true, flags: flags, source: src),
@@ -122,6 +138,7 @@ enum Input {
         }
         for (code, shift, units) in keys {
             try before()
+            try checkFront(pid)
             if shift && shiftKey { pressShift(true) }
             for down in [true, false] {
                 let flags: CGEventFlags = shift ? (shiftKey ? CGEventFlags.maskShift.withLeftKeys : .maskShift) : []
@@ -140,6 +157,7 @@ enum Input {
         let src = CGEventSource(stateID: .hidSystemState)
         for ch in text {
             try before()
+            try checkFront(pid)
             if ch == "\n" { try key("return", pid: pid); continue }
             if ch == "\t" { try key("tab", pid: pid); continue }
             for down in [true, false] {
@@ -209,7 +227,8 @@ enum Input {
                     ?? "a panel or popup that isn't in its window list (Escape usually closes it)"
                 throw CubError("\(win.appName)'s keys are going to \(other), not that window. Not sending them.")
             }
-            // Posted system-wide, keys go to whatever's in front, so make sure it's us.
+            // Posted system-wide, keys go to whatever's in front, so make sure it's us, and
+            // that it stays us for every key (checkFront).
             guard NSWorkspace.shared.frontmostApplication?.processIdentifier == win.pid else {
                 guard !onSheet(win) else {
                     throw CubError("\(win.appName) wouldn't come to the front, and keys for its sheet only get there from the front. Not sending them.")
@@ -217,6 +236,9 @@ enum Input {
                 try body(win.pid)
                 return
             }
+            let outer = keysFor
+            keysFor = win.pid
+            defer { keysFor = outer }
             try body(nil)
         }
         return true
