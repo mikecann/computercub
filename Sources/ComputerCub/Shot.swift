@@ -30,7 +30,7 @@ enum Shot {
                 // Older clients also understand this refusal without trying to restart us.
                 throw CubError("Private service is missing Screen Recording access. Stop and report it to the owning host.")
             }
-            throw CubError("ComputerCub needs Screen Recording for screenshots: System Settings › Privacy & Security › Screen & System Audio Recording, turn on ComputerCub. Everything else works without it.", restart: true)
+            throw CubError("ComputerCub needs Screen Recording for screenshots: System Settings › Privacy & Security › Screen & System Audio Recording, turn on ComputerCub. Everything else works without it.", restart: mayRestartForGrant())
         }
         guard win.id != 0 else { throw CubError("Can't find that window's id, so can't capture it.") }
 
@@ -112,6 +112,17 @@ enum Shot {
         guard CGImageDestinationFinalize(dest) else { throw CubError("Couldn't write \(url.path).") }
         let open = overlays.contains { $0.layer >= 101 } ? "an open menu" : "what's open over it"
         return ("\(url.path) (\(image.width)×\(image.height))" + (overlays.isEmpty ? "" : ", with \(open)"), map)
+    }
+
+    // Whether a shot without Screen Recording may ask for a restart to pick it up: see
+    // ScreenGrant. When it last asked is on disk, since the restart is what it asks for.
+    private static let grantAsked = Paths.support.appendingPathComponent("screen-restart-asked")
+
+    private static func mayRestartForGrant(now: Date = Date()) -> Bool {
+        let last = (try? String(contentsOf: grantAsked, encoding: .utf8)).flatMap { Double($0) }.map { Date(timeIntervalSince1970: $0) }
+        guard ScreenGrant.shouldRestart(lastAsked: last, now: now, window: 5 * 60) else { return false }
+        try? String(now.timeIntervalSince1970).write(to: grantAsked, atomically: true, encoding: .utf8)
+        return true
     }
 
     // A tiny greyscale picture of the window, kept in memory only, for telling whether a

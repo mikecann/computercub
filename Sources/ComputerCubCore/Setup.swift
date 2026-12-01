@@ -43,3 +43,16 @@ public struct SetupState: Equatable, Sendable {
             : "Each one turns green once it's on."
     }
 }
+
+/// Screen Recording only takes in a process started after it's switched on, so a shot
+/// without it asks the client to restart ComputerCub and try again. While it was still off,
+/// every shot by every agent did that (found 1 Dec 2026), and each restart dropped Mike's
+/// handoff panels and stops and every agent's diffs. So it's at most once per `window`.
+public enum ScreenGrant {
+    public static func shouldRestart(lastAsked: Date?, now: Date, window: TimeInterval) -> Bool {
+        guard let lastAsked else { return true }
+        let ago = now.timeIntervalSince(lastAsked)
+        // A time in the future (the clock moved back) would otherwise hold it off for good.
+        return ago >= window || ago < 0
+    }
+}

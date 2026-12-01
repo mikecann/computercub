@@ -31,4 +31,18 @@ final class SetupTests: XCTestCase {
         XCTAssertEqual(SetupState(accessibility: .granted, screenRecording: .missing).headline, "ComputerCub is ready")
         XCTAssertEqual(SetupState(accessibility: .missing, screenRecording: .missing).headline, "Let ComputerCub use your Mac")
     }
+
+    // The old code asked for a restart on every shot while Screen Recording was off, which
+    // fails the second assertion here.
+    func testScreenRecordingRestartsAtMostOncePerWindow() {
+        let now = Date(timeIntervalSince1970: 1_000_000)
+        XCTAssertTrue(ScreenGrant.shouldRestart(lastAsked: nil, now: now, window: 300))
+        XCTAssertFalse(ScreenGrant.shouldRestart(lastAsked: now.addingTimeInterval(-5), now: now, window: 300))
+        XCTAssertTrue(ScreenGrant.shouldRestart(lastAsked: now.addingTimeInterval(-300), now: now, window: 300))
+    }
+
+    func testAnAskInTheFutureDoesntHoldRestartsOffForGood() {
+        let now = Date(timeIntervalSince1970: 1_000_000)
+        XCTAssertTrue(ScreenGrant.shouldRestart(lastAsked: now.addingTimeInterval(3600), now: now, window: 300))
+    }
 }
