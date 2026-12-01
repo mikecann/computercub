@@ -409,7 +409,11 @@ final class Commands {
                 return "Opened \(ref)."
             }
             if pointer {
-                try Input.click(el, in: win, double: double)
+                // A borrow like any other: Mike's keys held meanwhile and his app handed back
+                // after, or his next keys go to this window. Here, not in Input.click, which
+                // typeKeys already calls inside one, and a second hold would replay his keys
+                // into this window.
+                try Input.inFront(win) { try Input.click(el, in: win, double: double) }
                 return "\(double ? "Double-clicked" : "Clicked") \(ref) with \(userName)'s pointer."
             }
             if mouse || double {
@@ -1199,33 +1203,36 @@ final class Commands {
         return best?.0
     }
 
-    // There's no accessibility action for dragging, so this is a real mouse drag:
-    // the window comes forward, and the pointer goes back where it was afterwards.
+    // There's no accessibility action for dragging, so this is a real mouse drag: the
+    // window comes forward (a borrow, so Mike's keys are held and his app handed back after),
+    // and the pointer goes back where it was afterwards.
     private func drag(_ from: String, _ to: String) throws -> String {
         let (src, win) = try desk.lookup(from)
         let dest = to.range(of: #"^e\d+$"#, options: .regularExpression) != nil ? try desk.lookup(to) : nil
         let destWin = dest == nil ? try desk.window(to) : nil
         return try acting(win) {
-            Input.bringForward(win)
-            usleep(300_000)
-            // Points come after raising and scrolling, which both move things.
-            Input.reveal(src, in: win)
-            guard Input.shown(src, in: win), let a = grabPoint(src) else { throw CubError("\(from) is out of view. Not dragging.") }
-            let b: CGPoint
-            if let dest {
-                guard let p = grabPoint(dest.el) else { throw CubError("Can't tell where \(to) is on screen.") }
-                b = p
-            } else {
-                guard let f = destWin?.el.frame else { throw CubError("Can't tell where \(to) is on screen.") }
-                b = CGPoint(x: f.midX, y: f.midY)
-            }
-            for (p, name) in [(a, from), (b, to)] {
-                if let owner = Input.owner(at: p), owner != win.pid, name == from || desk.windowOwner(to) != owner {
-                    let app = NSRunningApplication(processIdentifier: owner)?.localizedName ?? "another app"
-                    throw CubError("\(app) is on top of \(name), so the drag would land there. Not dragging.")
+            try Input.inFront(win) {
+                Input.bringForward(win)
+                usleep(300_000)
+                // Points come after raising and scrolling, which both move things.
+                Input.reveal(src, in: win)
+                guard Input.shown(src, in: win), let a = grabPoint(src) else { throw CubError("\(from) is out of view. Not dragging.") }
+                let b: CGPoint
+                if let dest {
+                    guard let p = grabPoint(dest.el) else { throw CubError("Can't tell where \(to) is on screen.") }
+                    b = p
+                } else {
+                    guard let f = destWin?.el.frame else { throw CubError("Can't tell where \(to) is on screen.") }
+                    b = CGPoint(x: f.midX, y: f.midY)
                 }
+                for (p, name) in [(a, from), (b, to)] {
+                    if let owner = Input.owner(at: p), owner != win.pid, name == from || desk.windowOwner(to) != owner {
+                        let app = NSRunningApplication(processIdentifier: owner)?.localizedName ?? "another app"
+                        throw CubError("\(app) is on top of \(name), so the drag would land there. Not dragging.")
+                    }
+                }
+                Input.drag(from: a, to: b)
             }
-            Input.drag(from: a, to: b)
             return "Dragged \(from) onto \(to) with the mouse."
         }
     }
