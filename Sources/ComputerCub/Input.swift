@@ -442,8 +442,10 @@ enum Input {
             for e in held {
                 if !stuck { e.post(tap: .cghidEventTap) } else if let mine { e.postToPid(mine) }
             }
-            // His keys, or an app of his brought forward, say he's back.
-            presence.borrowEnded(at: Date(), humanBefore: human, backDuring: !held.isEmpty || movedOn)
+            // His keys, or an app of his brought forward (before the handback or during it),
+            // say he's back.
+            let movedSince = front != nil && front != win.pid && front != mine
+            presence.borrowEnded(at: Date(), humanBefore: human, backDuring: !held.isEmpty || movedOn || movedSince)
         }
         return try body()
     }
