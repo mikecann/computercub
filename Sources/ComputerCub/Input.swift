@@ -52,9 +52,13 @@ enum Input {
     // 2c812df, but `type <window>`, `press` and the mirror's typing didn't. Keys posted to
     // a pid go to that app whatever's in front, so they don't check.
     private static var keysFor: pid_t?
+    // Set when that check stopped the keys, so a caller with a fallback (typeKeys' retry
+    // from the front) knows not to type it all again.
+    static var frontChanged = false
 
     private static func checkFront(_ pid: pid_t?) throws {
         guard pid == nil, let want = keysFor, NSWorkspace.shared.frontmostApplication?.processIdentifier != want else { return }
+        frontChanged = true
         let now = NSWorkspace.shared.frontmostApplication?.localizedName ?? "Another app"
         let mine = NSRunningApplication(processIdentifier: want)?.localizedName ?? "the window"
         throw CubError("Stopped: \(now) came to the front, so the rest wasn't typed (it would have gone there). A snap or shot of \(mine) shows what did go in.")
@@ -238,6 +242,7 @@ enum Input {
             }
             let outer = keysFor
             keysFor = win.pid
+            frontChanged = false
             defer { keysFor = outer }
             try body(nil)
         }

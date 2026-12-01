@@ -799,8 +799,9 @@ final class Commands {
             } catch let e as CubError where front {
                 // Keys can't get there from the background, and --front says come forward.
                 // But if focus moved away mid-way, typing it all again from the front could
-                // submit into whatever took it, so that stops here.
-                if focusLost { throw e }
+                // submit into whatever took it, so that stops here. Same when another app came
+                // to the front between that check and a key's own (Input.checkFront).
+                if focusLost || Input.frontChanged { throw e }
             }
         }
         if !front && win.pid != NSWorkspace.shared.frontmostApplication?.processIdentifier {
