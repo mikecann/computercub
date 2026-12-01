@@ -336,9 +336,9 @@ enum Input {
     //
     // MARK: Is Mike at the Mac?
 
-    // When ComputerCub last took the real pointer or the front app. The idle clock counts
-    // that as input too, so it mustn't read as Mike coming back.
-    static var lastBorrow: Date?
+    // ComputerCub's borrows of the real pointer or the front app, which the idle clock
+    // counts as input too: see Presence.
+    static var presence = Presence()
 
     // Seconds since the last key or mouse input, the HIDIdleTime `ioreg -c IOHIDSystem` shows.
     static func idleSeconds() -> Double {
@@ -389,17 +389,17 @@ enum Input {
     }
 
     // Whether Mike has used the Mac in the last two minutes. When the last input was one of
-    // ComputerCub's own borrows, that only ran because he'd been away, so he still is.
+    // ComputerCub's own borrows made while he was away, he still is.
     static func mikeActive(within seconds: Double = 120) -> Bool {
-        let idle = idleSeconds()
-        if let b = lastBorrow, idle + 2 >= Date().timeIntervalSince(b) { return false }
-        return idle < seconds
+        presence.active(idle: idleSeconds(), now: Date(), within: seconds)
     }
 
     // While it's borrowed, Mike's own typing would land in that window: a stray letter
     // went into a TextEdit document, and in System Settings a space flips the focused
     // switch. So his keys are held meanwhile and replayed once he has his app back.
     static func inFront<T>(_ win: Win, _ body: () throws -> T) rethrows -> T {
+        // Before anything's posted, while the idle clock is still his.
+        let away = !mikeActive()
         let previous = NSWorkspace.shared.frontmostApplication
         let hold = KeyHold.start()
         bringForward(win)
@@ -421,8 +421,17 @@ enum Input {
                     usleep(100_000)
                 }
             }
-            for e in hold?.release() ?? [] { e.post(tap: .cghidEventTap) }
-            lastBorrow = Date()
+            // Replayed as a real keyboard's, his keys go to whatever's in front, which is his
+            // app only if the handback took. Both routes above can fail, leaving the borrowed
+            // window in front, so then they go to his app's process instead; with no app of
+            // his to go back to, they're dropped rather than typed into ours.
+            let held = hold?.release() ?? []
+            let mine = previous?.processIdentifier
+            let back = mine != nil && NSWorkspace.shared.frontmostApplication?.processIdentifier == mine
+            for e in held {
+                if back { e.post(tap: .cghidEventTap) } else if let mine { e.postToPid(mine) }
+            }
+            presence.borrowEnded(at: Date(), awayAtStart: away, typedDuring: !held.isEmpty)
         }
         return try body()
     }
@@ -879,7 +888,9 @@ enum Input {
     }
 
     private static func realClick(at p: CGPoint, double: Bool, hold: useconds_t = 20_000) {
-        defer { lastBorrow = Date() }
+        // Every caller today is inside inFront, whose record, made after this one, stands.
+        let away = !mikeActive()
+        defer { presence.borrowEnded(at: Date(), awayAtStart: away) }
         let saved = CGEvent(source: nil)?.location
         movePointer(to: p)
         usleep(40_000)
