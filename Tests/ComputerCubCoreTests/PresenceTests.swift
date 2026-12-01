@@ -4,6 +4,12 @@ import XCTest
 final class PresenceTests: XCTestCase {
     let start = Date(timeIntervalSince1970: 1_000_000)
 
+    // A borrow from `at` to `at + seconds`, with the idle clock saying `idle` as it starts.
+    func borrow(_ p: inout Presence, at: Date, idle: TimeInterval, seconds: TimeInterval = 2, backDuring: Bool = false) {
+        let before = p.lastInput(idle: idle, now: at)
+        p.borrowEnded(at: at.addingTimeInterval(seconds), humanBefore: before, backDuring: backDuring)
+    }
+
     func testWithNoBorrowItsTheIdleClock() {
         let p = Presence()
         XCTAssertTrue(p.active(idle: 119, now: start))
@@ -12,49 +18,51 @@ final class PresenceTests: XCTestCase {
 
     // The 1 Dec 2026 bug: a --pointer click on an ordinary window ran while Mike sat
     // reading, and 8 s later, with the borrow's own events as the clock's last input, he
-    // read as away, so the next mirror scroll took his pointer. The old logic set
-    // lastBorrow after every borrow whatever he was doing as it started, which fails this.
-    func testABorrowThatStartedWhileHeWasActiveDoesntMakeHimLookAway() {
+    // read as away, so the next mirror scroll took his pointer. The old logic counted
+    // every borrow as proof he was away, which fails this.
+    func testABorrowWhileHeWasHereDoesntMakeHimLookAway() {
         var p = Presence()
         // His last key was 10 s before the borrow.
-        let away = !p.active(idle: 10, now: start)
-        XCTAssertFalse(away)
-        let end = start.addingTimeInterval(2)
-        p.borrowEnded(at: end, awayAtStart: away)
-        XCTAssertNil(p.lastBorrow)
-        XCTAssertTrue(p.active(idle: 8, now: end.addingTimeInterval(8)))
+        borrow(&p, at: start, idle: 10)
+        // 8 s after it ended, the clock's last input is still the borrow's.
+        XCTAssertTrue(p.active(idle: 8, now: start.addingTimeInterval(10)))
     }
 
     func testABorrowWhileHeWasAwayDoesntReadAsHimComingBack() {
         var p = Presence()
-        let away = !p.active(idle: 300, now: start)
-        XCTAssertTrue(away)
-        p.borrowEnded(at: start.addingTimeInterval(2), awayAtStart: away)
-        // The borrow's own events reset the idle clock (last input at 1 s): still away.
-        XCTAssertFalse(p.active(idle: 9, now: start.addingTimeInterval(10)))
+        borrow(&p, at: start, idle: 300)
+        XCTAssertFalse(p.active(idle: 8, now: start.addingTimeInterval(10)))
     }
 
     // Borrows one after another while he's away keep counting.
     func testAChainOfBorrowsWhileHesAwayStaysAway() {
         var p = Presence()
-        p.borrowEnded(at: start, awayAtStart: true)
-        let away = !p.active(idle: 9, now: start.addingTimeInterval(10))
-        XCTAssertTrue(away)
-        p.borrowEnded(at: start.addingTimeInterval(12), awayAtStart: away)
+        borrow(&p, at: start, idle: 300)
+        borrow(&p, at: start.addingTimeInterval(10), idle: 8)
         XCTAssertFalse(p.active(idle: 3, now: start.addingTimeInterval(15)))
+    }
+
+    // Borrows made while he was still about don't keep him "here" after he's gone: it's
+    // his last input that counts, not theirs (Gemini's review of the first fix).
+    func testBorrowsDontKeepHimHereAfterHeLeft() {
+        var p = Presence()
+        // He leaves at start; a borrow at 100 s and another at 190 s.
+        borrow(&p, at: start.addingTimeInterval(100), idle: 100)
+        borrow(&p, at: start.addingTimeInterval(190), idle: 88)
+        XCTAssertFalse(p.active(idle: 40, now: start.addingTimeInterval(232)))
     }
 
     func testInputWellAfterABorrowIsHim() {
         var p = Presence()
-        p.borrowEnded(at: start, awayAtStart: true)
+        borrow(&p, at: start, idle: 300)
         // He touched the Mac 5 s after the borrow ended.
-        XCTAssertTrue(p.active(idle: 5, now: start.addingTimeInterval(10)))
+        XCTAssertTrue(p.active(idle: 5, now: start.addingTimeInterval(12)))
     }
 
-    // His keys held during the borrow say he came back while it ran.
-    func testTypingDuringABorrowMeansHesBack() {
+    // His keys held during the borrow, or an app of his brought forward, say he came back.
+    func testComingBackDuringABorrowMeansHesHere() {
         var p = Presence()
-        p.borrowEnded(at: start, awayAtStart: true, typedDuring: true)
-        XCTAssertTrue(p.active(idle: 1, now: start.addingTimeInterval(1)))
+        borrow(&p, at: start, idle: 300, backDuring: true)
+        XCTAssertTrue(p.active(idle: 1, now: start.addingTimeInterval(3)))
     }
 }

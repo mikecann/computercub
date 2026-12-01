@@ -404,7 +404,7 @@ enum Input {
     // switch. So his keys are held meanwhile and replayed once he has his app back.
     static func inFront<T>(_ win: Win, _ body: () throws -> T) rethrows -> T {
         // Before anything's posted, while the idle clock is still his.
-        let away = !mikeActive()
+        let human = presence.lastInput(idle: idleSeconds(), now: Date())
         let previous = NSWorkspace.shared.frontmostApplication
         let hold = KeyHold.start()
         bringForward(win)
@@ -426,17 +426,20 @@ enum Input {
                     usleep(100_000)
                 }
             }
-            // Replayed as a real keyboard's, his keys go to whatever's in front, which is his
-            // app only if the handback took. Both routes above can fail, leaving the borrowed
-            // window in front, so then they go to his app's process instead; with no app of
-            // his to go back to, they're dropped rather than typed into ours.
+            // Replayed as a real keyboard's, his keys go to whatever's in front: his app, or
+            // one he clicked meanwhile. Only if the handback failed and ours is still in front
+            // do they go to his app's process instead (dropped with no app of his to go back
+            // to), so they never land in the borrowed window.
             let held = hold?.release() ?? []
             let mine = previous?.processIdentifier
-            let back = mine != nil && NSWorkspace.shared.frontmostApplication?.processIdentifier == mine
+            let front = NSWorkspace.shared.frontmostApplication?.processIdentifier
+            let stuck = front == win.pid && mine != win.pid
             for e in held {
-                if back { e.post(tap: .cghidEventTap) } else if let mine { e.postToPid(mine) }
+                if !stuck { e.post(tap: .cghidEventTap) } else if let mine { e.postToPid(mine) }
             }
-            presence.borrowEnded(at: Date(), awayAtStart: away, typedDuring: !held.isEmpty)
+            // His keys, or an app other than ours and his old one in front, say he's back.
+            let other = front != nil && front != win.pid && front != mine
+            presence.borrowEnded(at: Date(), humanBefore: human, backDuring: !held.isEmpty || other)
         }
         return try body()
     }
@@ -893,9 +896,10 @@ enum Input {
     }
 
     private static func realClick(at p: CGPoint, double: Bool, hold: useconds_t = 20_000) {
-        // Every caller today is inside inFront, whose record, made after this one, stands.
-        let away = !mikeActive()
-        defer { presence.borrowEnded(at: Date(), awayAtStart: away) }
+        // Inside inFront, its record, made after this one, stands; click <ref> --pointer
+        // calls this on its own.
+        let human = presence.lastInput(idle: idleSeconds(), now: Date())
+        defer { presence.borrowEnded(at: Date(), humanBefore: human) }
         let saved = CGEvent(source: nil)?.location
         movePointer(to: p)
         usleep(40_000)

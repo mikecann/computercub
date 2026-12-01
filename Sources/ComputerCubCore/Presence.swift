@@ -2,32 +2,37 @@ import Foundation
 
 // Is Mike at the Mac? The idle clock (HIDIdleTime: seconds since the last key or mouse
 // input) says, except that it counts ComputerCub's own borrows of the pointer or the front
-// app as input too. A borrow made while he was away mustn't read as him coming back, so
-// it's remembered. One made while he was here proves nothing (--pointer and --front on an
-// ordinary window aren't gated), so it isn't: until 1 Dec 2026 every borrow counted, and a
-// --pointer click while he sat reading let the next mirror scroll take his pointer.
+// app as input too. So each borrow notes when his own last input was as it started, and
+// while the clock's last input is a borrow's, that's what counts. Until 1 Dec 2026 every
+// borrow read as "he's away", even a --pointer click made while he sat reading, which let
+// the next mirror scroll take his pointer.
 // Pure, so tests don't need the HID system.
 public struct Presence {
-    // When the last borrow that counts ended.
+    // When the last borrow ended (its own events land up to 2 s after).
     public private(set) var lastBorrow: Date?
+    // His last input before it, or nil when that isn't known.
+    public private(set) var lastHuman: Date?
 
     public init() {}
 
-    // Whether he's used the Mac in the last `within` seconds, leaving out a borrow's own
-    // input (up to 2 s after it ended, for its last events to land).
+    // When his last input was, given the idle clock now: the clock's, unless its last
+    // input was a borrow's own.
+    public func lastInput(idle: TimeInterval, now: Date) -> Date? {
+        if let lastBorrow, idle + 2 >= now.timeIntervalSince(lastBorrow) { return lastHuman }
+        return now.addingTimeInterval(-idle)
+    }
+
+    // Whether he's used the Mac in the last `within` seconds.
     public func active(idle: TimeInterval, now: Date, within: TimeInterval = 120) -> Bool {
-        Self.active(idle: idle, sinceBorrow: lastBorrow.map { now.timeIntervalSince($0) }, within: within)
+        guard let last = lastInput(idle: idle, now: now) else { return false }
+        return now.timeIntervalSince(last) < within
     }
 
-    public static func active(idle: TimeInterval, sinceBorrow: TimeInterval?, within: TimeInterval) -> Bool {
-        if let sinceBorrow, idle + 2 >= sinceBorrow { return false }
-        return idle < within
-    }
-
-    // As a borrow ends. awayAtStart is !active, measured before it posted anything;
-    // typedDuring is his keys having been held meanwhile, which says he's back whatever
-    // the clock said as it started.
-    public mutating func borrowEnded(at end: Date, awayAtStart: Bool, typedDuring: Bool = false) {
-        lastBorrow = awayAtStart && !typedDuring ? end : nil
+    // As a borrow ends. humanBefore is lastInput as it started, before it posted anything;
+    // backDuring is a sign he came back meanwhile (his keys held, or an app of his own
+    // brought forward), so the clock's last input is his.
+    public mutating func borrowEnded(at end: Date, humanBefore: Date?, backDuring: Bool = false) {
+        lastBorrow = end
+        lastHuman = backDuring ? end : humanBefore
     }
 }
