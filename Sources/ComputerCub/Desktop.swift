@@ -192,23 +192,64 @@ final class Desktop {
         }
     }
 
+    // Apps with no Dock icon (LSUIElement), which menu bar apps such as Mikey Mouse are.
+    func menuBarApps() -> [NSRunningApplication] {
+        NSWorkspace.shared.runningApplications.filter { $0.activationPolicy == .accessory && !$0.isTerminated }
+    }
+
+    // An app's item at the right of the menu bar (its NSStatusItem), to press. On older macOS
+    // it's under the app's own AXExtrasMenuBar. On macOS 27 MenuBarAgent draws the menu bar,
+    // a window per display with a group per item, and the app's AXExtrasMenuBar is empty: the
+    // group holds the app's own button in the copy on the display in use, and the app itself
+    // in the others. Only that button takes a press (the group says AXPress is unsupported).
+    // nil when it has none, or macOS hides it (System Settings › Menu Bar › Allow in the Menu
+    // Bar, off for Mikey Mouse on 2 Dec 2026).
+    func menuBarItem(of app: NSRunningApplication) -> AXUIElement? {
+        let pid = app.processIdentifier
+        let ax = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(ax, 1.5)
+        if let own = ax.element("AXExtrasMenuBar")?.elements(kAXChildrenAttribute).first { return own }
+        return menuBarAgentItems().first { $0.inner.pid == pid && $0.inner.string(kAXRoleAttribute) != kAXApplicationRole }?.inner
+    }
+
+    private var menuBarAgent: NSRunningApplication? {
+        NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.MenuBarAgent").first
+    }
+
+    // Each app's item in MenuBarAgent's menu bars: its group, and the app's element inside
+    // (macOS's own items, the clock and Wi-Fi, are MenuBarAgent's and left out).
+    private func menuBarAgentItems() -> [(group: AXUIElement, inner: AXUIElement)] {
+        guard let agent = menuBarAgent else { return [] }
+        let host = AXUIElementCreateApplication(agent.processIdentifier)
+        AXUIElementSetMessagingTimeout(host, 1.5)
+        return host.elements(kAXWindowsAttribute).flatMap { $0.elements(kAXChildrenAttribute) }.compactMap { group in
+            guard let inner = group.elements(kAXChildrenAttribute).first(where: { $0.pid != agent.processIdentifier }) else { return nil }
+            return (group, inner)
+        }
+    }
+
+    // Apps with an item in the menu bar, for `computercub apps`. Before MenuBarAgent those
+    // items were the apps' own windows at the status level (25).
+    func menuBarItemOwners() -> Set<pid_t> {
+        guard menuBarAgent == nil else { return Set(menuBarAgentItems().map(\.inner.pid)) }
+        return Set((CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] ?? [])
+            .filter { ($0[kCGWindowLayer as String] as? Int) == 25 }.compactMap { $0[kCGWindowOwnerPID as String] as? pid_t })
+    }
+
+    // Dock apps first, then menu bar apps: see AppMatch.
     func findApp(_ query: String) throws -> NSRunningApplication {
-        let q = query.lowercased()
-        let all = apps()
-        let name = { (a: NSRunningApplication) in (a.localizedName ?? "").lowercased() }
-        if let a = all.first(where: { name($0) == q || $0.bundleIdentifier?.lowercased() == q }) { return a }
-        let partial = all.filter { name($0).contains(q) || ($0.bundleIdentifier?.lowercased().contains(q) ?? false) }
-        if partial.count == 1 { return partial[0] }
-        // "Chrome" means Google Chrome, not Google Chrome for Testing: the shortest name
-        // wins when it starts every other one.
-        if let shortest = partial.min(by: { name($0).count < name($1).count }),
-           partial.allSatisfy({ name($0).hasPrefix(name(shortest)) }) {
-            return shortest
+        let all = apps() + menuBarApps()
+        let candidates = all.map {
+            AppCandidate(name: $0.localizedName ?? "", bundleID: $0.bundleIdentifier,
+                         executable: $0.executableURL?.lastPathComponent, inDock: $0.activationPolicy == .regular)
         }
-        if partial.isEmpty {
-            throw CubError("No app like \"\(query)\" is running. Running: \(all.compactMap(\.localizedName).joined(separator: ", "))")
+        switch AppMatch.pick(query, in: candidates) {
+        case .one(let i): return all[i]
+        case .several(let hits):
+            throw CubError("\"\(query)\" could be \(hits.compactMap { all[$0].localizedName }.joined(separator: " or ")). Say which.")
+        case .none:
+            throw CubError("No app like \"\(query)\" is running. Running: \(apps().compactMap(\.localizedName).joined(separator: ", "))")
         }
-        throw CubError("\"\(query)\" could be \(partial.compactMap(\.localizedName).joined(separator: " or ")). Say which.")
     }
 
     // A window can be named as w3, an element ref (its window), an app ("Finder"), an app
@@ -234,7 +275,10 @@ final class Desktop {
         }
         let wins = windows(of: app)
         let name = app.localizedName ?? appQuery
-        guard !wins.isEmpty else { throw CubError("\(name) has no windows open (on this Space).") }
+        guard !wins.isEmpty else {
+            if app.activationPolicy == .regular { throw CubError("\(name) has no windows open (on this Space).") }
+            throw CubError("\(name) has no windows open. It's a menu bar app: `computercub menu \"\(name)\"` lists its menu, and picks from it.")
+        }
         if !titleQuery.isEmpty {
             let matches = wins.filter { $0.title.localizedCaseInsensitiveContains(titleQuery) }
             guard !matches.isEmpty else {

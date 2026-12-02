@@ -15,7 +15,7 @@ extension CommandArguments {
 let helpText = """
 ComputerCub: computer use for your Mac. Agents use its apps through the Accessibility API.
 
-  computercub apps                            running apps
+  computercub apps                            running apps, and the menu bar ones
   computercub windows [app]                   windows, with refs (w3), size and display
   computercub snap <window> [--full] [--all]  what you can click or type in, with refs
                                               (e12); after the first look, only what changed
@@ -49,7 +49,12 @@ ComputerCub: computer use for your Mac. Agents use its apps through the Accessib
                                               it says so; --front brings it forward.
                                               Quote keys with [ or ]: 'cmd+[' (zsh globs them).
                                               ? is shift+/, * is shift+8
-  computercub menu <app> [File > New Window]  list an app's menus, or pick an item
+  computercub menu <app> [File > New Window] [--extra]
+                                              list an app's menus, or pick an item. For a
+                                              menu bar app (no Dock icon) it's the menu under
+                                              its item in the menu bar, opened, read or picked
+                                              and closed in one go. --extra does that for a
+                                              Dock app's item
   computercub scroll <ref|window> [up|down] [--front]
                                               bring an element into view, or page a scroll area.
                                               With no scroll area (GPUI apps), wheel scrolls
@@ -82,8 +87,8 @@ ComputerCub: computer use for your Mac. Agents use its apps through the Accessib
   computercub --local <command>              explicitly run in this process (development)
 
 A window is w3, an app ("Finder"), an app and part of its title ("Chrome:Web Store"),
-or "front". Clicks, typing and keys answer with what changed, so there's no need to
-snap again after each one.
+or "front". Menu bar apps also go by their program's name ("mikey-mouse"). Clicks,
+typing and keys answer with what changed, so there's no need to snap again after each one.
 Use -- before literal text beginning with --, for example: computercub type w3 -- --submit.
 """
 
@@ -176,7 +181,7 @@ final class Commands {
             }
             return try type(target, try a.at(1, "the text"), submit: a.has("submit"), keys: a.has("keys"), front: a.has("front"))
         case "press": return try press(try a.at(0, "a window or ref"), Array(a.pos.dropFirst()), front: a.has("front"))
-        case "menu": return try menu(try a.at(0, "an app"), a.pos.count > 1 ? a.pos[1] : nil)
+        case "menu": return try menu(try a.at(0, "an app"), a.pos.count > 1 ? a.pos[1] : nil, extra: a.has("extra"))
         case "scroll": return try scroll(try a.at(0, "a ref or window"), a.pos.count > 1 ? a.pos[1] : nil, at: Array(a.pos.dropFirst(2)), front: a.has("front"))
         case "shot": return try shot(try a.at(0, "a window or ref"), max: Int(a.flags["max"] ?? "") ?? 1600)
         case "drag": return try drag(try a.at(0, "what to drag"), try a.at(1, "where to drop it"))
@@ -218,7 +223,11 @@ final class Commands {
             let n = desk.windows(of: app).count
             return s + (n == 1 ? ", 1 window" : ", \(n) windows")
         }.joined(separator: "\n")
-        return locked ? "The screen is locked, so window counts aren't available.\n\(list)" : list
+        // Menu bar apps have no Dock icon; their menus open from `menu`.
+        let owners = desk.menuBarItemOwners()
+        let bar = desk.menuBarApps().filter { owners.contains($0.processIdentifier) }.compactMap(\.localizedName)
+        let extras = bar.isEmpty ? "" : "\nIn the menu bar only: " + bar.joined(separator: ", ")
+        return (locked ? "The screen is locked, so window counts aren't available.\n\(list)" : list) + extras
     }
 
     private func windows(_ query: String?) throws -> String {
@@ -230,7 +239,10 @@ final class Commands {
             out.append(app.localizedName ?? "pid \(app.processIdentifier)")
             let focused = AXUIElementCreateApplication(app.processIdentifier).element(kAXFocusedWindowAttribute)
             for w in wins { out.append("  " + desk.describe(w, focused: focused)) }
-            if wins.isEmpty { out.append("  (no windows on this Space)") }
+            if wins.isEmpty {
+                out.append(app.activationPolicy == .regular ? "  (no windows on this Space)"
+                    : "  (no windows: a menu bar app, so `computercub menu \"\(app.localizedName ?? "")\"` opens its menu)")
+            }
         }
         return out.joined(separator: "\n")
     }
@@ -971,20 +983,20 @@ final class Commands {
         return look(win.el, 0)
     }
 
-    private func menu(_ appQuery: String, _ path: String?) throws -> String {
+    private func menu(_ appQuery: String, _ path: String?, extra: Bool) throws -> String {
         let app = try desk.findApp(appQuery)
+        let name = app.localizedName ?? appQuery
         let ax = AXUIElementCreateApplication(app.processIdentifier)
-        guard let bar = ax.element(kAXMenuBarAttribute) else { throw CubError("\(app.localizedName ?? appQuery) has no menu bar.") }
-        let parts = (path ?? "").split(separator: ">").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
-        let norm = { (s: String) in s.lowercased().replacingOccurrences(of: "…", with: "...").trimmingCharacters(in: .whitespaces) }
+        let bar = ax.element(kAXMenuBarAttribute)
+        // An app with no Dock icon never shows its own menus, so its menu is the one under
+        // its item in the menu bar.
+        if extra || app.activationPolicy != .regular || bar == nil { return try menuBarItemMenu(app, path) }
+        guard let bar else { throw CubError("\(name) has no menu bar.") }
+        let parts = menuPath(path)
         var items = bar.elements(kAXChildrenAttribute)
         var trail: [String] = []
         for (i, part) in parts.enumerated() {
-            let titled = items.map { ($0, $0.string(kAXTitleAttribute) ?? "") }
-            guard let (item, title) = titled.first(where: { norm($0.1) == norm(part) }) ?? titled.first(where: { norm($0.1).hasPrefix(norm(part)) }) else {
-                let have = titled.map(\.1).filter { !$0.isEmpty }.joined(separator: ", ")
-                throw CubError("No \"\(part)\" in \(trail.isEmpty ? "the menu bar" : trail.joined(separator: " > ")). There's: \(have)")
-            }
+            let (item, title) = try menuItem(part, in: items, trail.isEmpty ? "the menu bar" : trail.joined(separator: " > "))
             trail.append(title)
             let submenu = item.elements(kAXChildrenAttribute).first
             if i == parts.count - 1 && submenu == nil {
@@ -1009,10 +1021,32 @@ final class Commands {
             items = submenu?.elements(kAXChildrenAttribute) ?? []
         }
         // Listing: a whole menu, or the menu bar.
-        var out: [String] = []
-        for item in items {
+        var out = menuLines(items, submenus: !parts.isEmpty)
+        if parts.isEmpty, desk.menuBarItem(of: app) != nil {
+            out.append("(\(name) also has an item in the menu bar: `computercub menu \"\(name)\" --extra`)")
+        }
+        return (trail.isEmpty ? "\(name) menus" : trail.joined(separator: " > ")) + "\n" + out.joined(separator: "\n")
+    }
+
+    private func menuPath(_ path: String?) -> [String] {
+        (path ?? "").split(separator: ">").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+    }
+
+    // The item a part of a path names: its exact title, or failing that the first it starts.
+    private func menuItem(_ part: String, in items: [AXUIElement], _ place: String) throws -> (AXUIElement, String) {
+        let norm = { (s: String) in s.lowercased().replacingOccurrences(of: "…", with: "...").trimmingCharacters(in: .whitespaces) }
+        let titled = items.map { ($0, $0.string(kAXTitleAttribute) ?? "") }
+        guard let hit = titled.first(where: { norm($0.1) == norm(part) }) ?? titled.first(where: { norm($0.1).hasPrefix(norm(part)) }) else {
+            let have = titled.map(\.1).filter { !$0.isEmpty }.joined(separator: ", ")
+            throw CubError("No \"\(part)\" in \(place). There's: \(have)")
+        }
+        return hit
+    }
+
+    private func menuLines(_ items: [AXUIElement], submenus: Bool) -> [String] {
+        items.compactMap { item in
             let v = item.values([kAXTitleAttribute, kAXEnabledAttribute, "AXMenuItemCmdChar", "AXMenuItemCmdModifiers", "AXMenuItemMarkChar", kAXChildrenAttribute])
-            guard let title = v[kAXTitleAttribute] as? String, !title.isEmpty else { continue }
+            guard let title = v[kAXTitleAttribute] as? String, !title.isEmpty else { return nil }
             var s = title
             if let ch = v["AXMenuItemCmdChar"] as? String, !ch.isEmpty, ch != "\u{0}" {
                 let m = (v["AXMenuItemCmdModifiers"] as? NSNumber)?.intValue ?? 0
@@ -1023,12 +1057,93 @@ final class Commands {
                 if m & 8 == 0 { keys.append("cmd") }
                 s += "  (\((keys + [ch.lowercased()]).joined(separator: "+")))"
             }
-            if !((v[kAXChildrenAttribute] as? [AXUIElement]) ?? []).isEmpty, !parts.isEmpty { s += " >" }
+            if !((v[kAXChildrenAttribute] as? [AXUIElement]) ?? []).isEmpty, submenus { s += " >" }
             if let mark = v["AXMenuItemMarkChar"] as? String, !mark.isEmpty { s += " [checked]" }
             if (v[kAXEnabledAttribute] as? Bool) == false { s += " [disabled]" }
-            out.append(s)
+            return s
         }
-        return (trail.isEmpty ? "\(app.localizedName ?? appQuery) menus" : trail.joined(separator: " > ")) + "\n" + out.joined(separator: "\n")
+    }
+
+    // A menu bar app's menu (Mikey Mouse's, Snap It's): its item is pressed, the menu that
+    // opens is read or picked from, and closed again, all in one go, since an open menu
+    // takes the keyboard. Mike's keys are held meanwhile and handed on after, as for --front.
+    // Its items are only in Accessibility while it's open.
+    private func menuBarItemMenu(_ app: NSRunningApplication, _ path: String?) throws -> String {
+        let name = app.localizedName ?? "That app"
+        if screenLocked { throw CubError(ScreenLock.refusal(user: userName)) }
+        guard let item = desk.menuBarItem(of: app) else {
+            throw CubError("\(name) has no item in the menu bar to open. If it should have one, macOS may be hiding it: System Settings › Menu Bar › "
+                + "Allow in the Menu Bar. That's \(userName)'s setting, so ask before turning it on.")
+        }
+        let parts = menuPath(path)
+        let before = Set(desk.windows(of: app).map(\.id))
+        let hold = KeyHold.start()
+        defer { for e in hold?.release() ?? [] { e.post(tap: .cghidEventTap) } }
+        // Opening a menu can hold the press's answer until the menu closes.
+        AXUIElementSetMessagingTimeout(item, 0.5)
+        item.perform(kAXPressAction)
+        guard let menu = openMenu(of: app, item: item) else {
+            if let w = desk.windows(of: app).first(where: { !before.contains($0.id) }) {
+                return "\(name)'s menu bar item opened a window rather than a menu: \(desk.header(w)). `computercub snap \(desk.ref(for: w))` shows it."
+            }
+            // A menu that's up but can't be read would keep his keyboard: a second press shuts it.
+            if menuOnScreen(app) {
+                item.perform(kAXPressAction)
+                throw CubError("\(name)'s menu opened but Accessibility couldn't read it, so it was closed again.")
+            }
+            return "Pressed \(name)'s menu bar item, but no menu or window opened."
+        }
+        defer { closeMenu(menu, of: app, item: item) }
+        var items = menu.elements(kAXChildrenAttribute)
+        var trail = [name]
+        for (i, part) in parts.enumerated() {
+            let (el, title) = try menuItem(part, in: items, trail.count == 1 ? "\(name)'s menu" : trail.joined(separator: " > "))
+            trail.append(title)
+            let submenu = el.elements(kAXChildrenAttribute).first
+            if i == parts.count - 1 && submenu == nil {
+                let v = el.values([kAXEnabledAttribute, "AXMenuItemMarkChar"])
+                if (v[kAXEnabledAttribute] as? Bool) == false { throw CubError("\(trail.joined(separator: " > ")) is greyed out.") }
+                let was = (v["AXMenuItemMarkChar"] as? String).map { !$0.isEmpty } ?? false
+                el.perform(kAXPressAction)
+                return "Picked \(trail.joined(separator: " > "))\(was ? " (it was checked)" : "")."
+            }
+            items = submenu?.elements(kAXChildrenAttribute) ?? []
+        }
+        return trail.joined(separator: " > ") + "\n" + menuLines(items, submenus: true).joined(separator: "\n")
+    }
+
+    // The menu a press on a menu bar item opened, which can take a moment to show up. On
+    // macOS 27 it's under a second menu bar the app grows while it's open (bar › item ›
+    // menu); before, under the item pressed.
+    private func openMenu(of app: NSRunningApplication, item: AXUIElement) -> AXUIElement? {
+        let ax = AXUIElementCreateApplication(app.processIdentifier)
+        AXUIElementSetMessagingTimeout(ax, 1)
+        let main = ax.element(kAXMenuBarAttribute)
+        let isMenu = { (el: AXUIElement) in el.string(kAXRoleAttribute) == kAXMenuRole }
+        for _ in 0..<20 {
+            let bars = ax.elements(kAXChildrenAttribute).filter { bar in !(main.map { CFEqual($0, bar) } ?? false) }
+            for el in [item] + bars.flatMap({ $0.elements(kAXChildrenAttribute) }) {
+                if let m = el.elements(kAXChildrenAttribute).first(where: isMenu) { return m }
+            }
+            usleep(50_000)
+        }
+        return nil
+    }
+
+    // An open menu is a window of the app's at the pop-up menu level (101).
+    private func menuOnScreen(_ app: NSRunningApplication) -> Bool {
+        (CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] ?? []).contains {
+            ($0[kCGWindowOwnerPID as String] as? pid_t) == app.processIdentifier && ($0[kCGWindowLayer as String] as? Int) == 101
+        }
+    }
+
+    // Cancel, as Escape would, after a listing, or after a pick that left it up; if it's
+    // still there, a second press on its item.
+    private func closeMenu(_ menu: AXUIElement, of app: NSRunningApplication, item: AXUIElement) {
+        guard menuOnScreen(app) else { return }
+        menu.perform(kAXCancelAction)
+        for _ in 0..<10 where menuOnScreen(app) { usleep(50_000) }
+        if menuOnScreen(app) { item.perform(kAXPressAction) }
     }
 
     private func scroll(_ target: String, _ direction: String?, at numbers: [String] = [], front: Bool) throws -> String {

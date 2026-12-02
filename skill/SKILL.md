@@ -25,7 +25,11 @@ BrowserBear for ordinary Chrome pages; ComputerCub is for everything else.
    show Accessibility what's on screen, so `scroll` sends them wheel scrolls from the background
    instead; snap again after. Some of their controls aren't in Accessibility at all (Threadbear
    GPUI's Settings rows): `shot` the window and `click <window> x y` the spot. A covered GPUI window
-   stops drawing, so `shot` and `scroll` resize it by a point and back first to get today's picture. Each answers with what changed, so don't snap again after it. In a file picker,
+   stops drawing, so `shot` and `scroll` resize it by a point and back first to get today's picture. Each answers with what changed, so don't snap again after it.
+   Menu bar apps (no Dock icon, like Mikey Mouse) have no windows: `computercub menu "Mikey Mouse"`
+   opens the menu under its item at the top right, lists it with `[checked]` marks and closes it, and
+   `computercub menu "Mikey Mouse" "Scroll Speed > Fast"` picks an item. `--extra` does the same for a Dock app's item.
+   If it says the item isn't in the menu bar, that's System Settings › Menu Bar › Allow in the Menu Bar, Mike's to switch on. In a file picker,
    cmd+shift+g opens Go to Folder for hidden places like ~/Library. Quote keys with brackets or `?` (`press w3 'cmd+['`): zsh reads them as a file pattern.
 4. Windows stay in the background, so Mike keeps his focus. `press` runs a cmd shortcut by
    pressing its menu item, Return and Escape as the control's Confirm and Cancel (Escape on a
