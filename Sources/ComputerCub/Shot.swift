@@ -37,7 +37,7 @@ enum Shot {
         final class Box: @unchecked Sendable {
             var image: CGImage?
             var error: Error?
-            var composited = false  // the window and its menus, rather than the window alone
+            var composited: CGRect?  // the bit of screen shot, when it's the window and its menus
         }
         let box = Box()
         let done = DispatchSemaphore(value: 0)
@@ -62,14 +62,16 @@ enum Shot {
                     // Just these windows, composited as they are on screen, nothing else's.
                     let these = content.windows.filter { $0.windowID == id || extra.contains($0.windowID) }
                     filter = SCContentFilter(display: display, including: these)
-                    cfg.sourceRect = area.offsetBy(dx: -display.frame.minX, dy: -display.frame.minY)
+                    // Only what's on that display: the rest of a window across two isn't shot.
+                    let shown = area.intersection(display.frame)
+                    cfg.sourceRect = shown.offsetBy(dx: -display.frame.minX, dy: -display.frame.minY)
                     cfg.ignoreShadowsDisplay = true
-                    box.composited = true
+                    box.composited = shown
                 } else {
                     filter = SCContentFilter(desktopIndependentWindow: w)
                 }
                 let scale = CGFloat(filter.pointPixelScale)
-                let rect = box.composited ? area : filter.contentRect
+                let rect = box.composited ?? filter.contentRect
                 var size = CGSize(width: rect.width * scale, height: rect.height * scale)
                 let long = max(size.width, size.height)
                 // Big captures cost tokens for nothing; 1600 px is plenty to read a window.
@@ -95,11 +97,11 @@ enum Shot {
 
         // A window that resized meanwhile makes the picture's spots wrong. So does one that
         // moved, for a composited shot: that's of the screen where the window was.
-        if !frame.isNull, box.composited ? win.el.frame != frame : win.el.frame.map({ $0.size != frame.size }) == true {
+        if !frame.isNull, box.composited != nil ? win.el.frame != frame : win.el.frame.map({ $0.size != frame.size }) == true {
             throw CubError("The window moved or resized while the shot was taken. Take it again.")
         }
         // The picture's top-left on screen, and pixels per point each way.
-        let covered = box.composited ? area : frame
+        let covered = box.composited ?? frame
         let picture = CGSize(width: image.width, height: image.height)
         let s = ShotMap.scale(picture: picture, covering: covered.size)
         var corner = covered.isNull ? .zero : covered.origin
@@ -119,7 +121,7 @@ enum Shot {
         CGImageDestinationAddImage(dest, image, nil)
         guard CGImageDestinationFinalize(dest) else { throw CubError("Couldn't write \(url.path).") }
         let open = overlays.contains { $0.layer >= 101 } ? "an open menu" : "what's open over it"
-        return ("\(url.path) (\(image.width)×\(image.height))" + (box.composited ? ", with \(open)" : ""), map)
+        return ("\(url.path) (\(image.width)×\(image.height))" + (box.composited != nil ? ", with \(open)" : ""), map)
     }
 
     // Whether a shot without Screen Recording may ask for a restart to pick it up: see
