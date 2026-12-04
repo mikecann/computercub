@@ -13,8 +13,8 @@ final class Handoffs: NSObject {
     // Behind the lock.
     private var ledger = HandoffLedger<CGWindowID>()
     private let lock = NSLock()
-    // Main thread only.
-    private var panels: [CGWindowID: NSPanel] = [:]
+    // Main thread only. Each window's panel, and the request it's for.
+    private var panels: [CGWindowID: (request: Int, panel: NSPanel)] = [:]
 
     // Any thread. What a handoff should do, and the request to wait on: see HandoffLedger.
     func ask(window id: CGWindowID, message: String) -> (step: HandoffLedger<CGWindowID>.Step, request: Int) {
@@ -25,11 +25,18 @@ final class Handoffs: NSObject {
     }
 
     // Main thread only. The panel for a request ask said to show, or the one already up.
-    func show(window id: CGWindowID, message: String, near frame: CGRect?) {
-        if let up = panels[id] {
-            up.orderFrontRegardless()
+    // Not once it's done: Mike may click Done between an agent's ask and this, and a
+    // panel put back then would answer for whatever was asked next.
+    func show(window id: CGWindowID, request: Int, message: String, near frame: CGRect?) {
+        lock.lock()
+        let pending = ledger.pending(id, id: request)
+        lock.unlock()
+        guard pending else { return }
+        if let up = panels[id], up.request == request {
+            up.panel.orderFrontRegardless()
             return
         }
+        panels.removeValue(forKey: id)?.panel.close()
 
         let title = NSTextField(labelWithString: "Over to you, \(userName)")
         title.font = .boldSystemFont(ofSize: 15)
@@ -38,7 +45,7 @@ final class Handoffs: NSObject {
         let button = NSButton(title: "Done", target: self, action: #selector(done(_:)))
         button.bezelStyle = .push
         button.keyEquivalent = "\r"
-        button.tag = Int(id)
+        button.tag = request
         let stack = NSStackView(views: [title, body, button])
         stack.orientation = .vertical
         stack.alignment = .leading
@@ -68,15 +75,19 @@ final class Handoffs: NSObject {
         panel.orderFrontRegardless()
         NSSound(named: "Glass")?.play()
 
-        panels[id] = panel
+        panels[id] = (request, panel)
     }
 
     @objc private func done(_ sender: NSButton) {
-        let id = CGWindowID(sender.tag)
+        let request = sender.tag
+        guard let id = panels.first(where: { $0.value.request == request })?.key else {
+            sender.window?.close()
+            return
+        }
         lock.lock()
-        ledger.done(id, now: Date())
+        ledger.done(id, id: request, now: Date())
         lock.unlock()
-        panels.removeValue(forKey: id)?.close()
+        panels.removeValue(forKey: id)?.panel.close()
     }
 
     // Any thread but main. True once Mike clicks Done on that request.

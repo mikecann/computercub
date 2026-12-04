@@ -25,8 +25,26 @@ public struct ShotMap {
         x >= 0 && y >= 0 && CGFloat(x) < size.width && CGFloat(y) < size.height
     }
 
+    // Within a picture pixel of the window counts: the picture's sides are whole pixels,
+    // so its last row can reach a fraction of a point past the window's edge.
     public func inWindow(_ p: CGPoint) -> Bool {
-        p.x >= 0 && p.y >= 0 && p.x < windowSize.width && p.y < windowSize.height
+        let px = 1 / scale
+        return p.x >= -px && p.y >= -px && p.x < windowSize.width + px && p.y < windowSize.height + px
+    }
+
+    // A point inWindow allows, kept just inside the window.
+    public func clamped(_ p: CGPoint) -> CGPoint {
+        CGPoint(x: min(max(p.x, 0), max(0, windowSize.width - 0.5)), y: min(max(p.y, 0), max(0, windowSize.height - 0.5)))
+    }
+
+    // Picture pixels per point, from whichever side of the picture has more pixels: each
+    // side is rounded to whole pixels on its own, and the short side's rounding is the
+    // bigger share of it. Until 4 Dec 2026 it was always the width, so on a tall window
+    // (iPhone Mirroring) the bottom of a default 1600-pixel shot mapped past the window
+    // and a click there was refused as being over a menu.
+    public static func scale(picture: CGSize, covering area: CGSize) -> CGFloat {
+        guard area.width > 0, area.height > 0 else { return 0 }
+        return picture.height > picture.width ? picture.height / area.height : picture.width / area.width
     }
 
     // The pixels of a picture to keep for an element's shot: the element's frame (screen

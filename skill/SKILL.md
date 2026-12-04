@@ -55,7 +55,8 @@ BrowserBear for ordinary Chrome pages; ComputerCub is for everything else.
    snap again, click the field, and retry.
    Use `--` before literal text that looks like an option, as in `type w3 -- --submit`.
 6. Passwords, passkeys and 2FA are Mike's: `computercub handoff <window> "what to do" --wait 300`
-   shows him a panel and waits for Done, then gives you the diff.
+   shows him a panel and waits for Done, then gives you the diff. If the wait runs out, run the same
+   command again: it picks up a Done he clicked meanwhile. One handoff a window at a time.
 7. `computercub shot <window|ref>` only when you need to see it. For a window with no refs, `click`,
    `swipe` and `type` take a window and positions from its last shot, as under iPhone Mirroring. It's that window only, plus
    any menu or popover it has open; run `computercub clean` when you're done with personal

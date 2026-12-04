@@ -44,10 +44,16 @@ public struct HandoffLedger<Window: Hashable> {
         return (.show, nextID)
     }
 
-    // Mike clicked Done.
-    public mutating func done(_ w: Window, now: Date) {
-        guard entries[w] != nil, entries[w]?.doneAt == nil else { return }
+    // Mike clicked Done on request `id`'s panel. A panel left over from an older request
+    // can't finish a newer one.
+    public mutating func done(_ w: Window, id: Int, now: Date) {
+        guard entries[w]?.id == id, entries[w]?.doneAt == nil else { return }
         entries[w]?.doneAt = now
+    }
+
+    // Whether request `id` is still waiting for him, so its panel should be up.
+    public func pending(_ w: Window, id: Int) -> Bool {
+        entries[w].map { $0.id == id && $0.doneAt == nil } ?? false
     }
 
     // For an agent waiting on request `id`: true once he's done it, and then it's been

@@ -189,3 +189,35 @@ final class ShotCropProperties: XCTestCase {
         }
     }
 }
+
+final class ShotScaleProperties: XCTestCase {
+    // A whole-window shot, sized as Shot.capture sizes it (display scale, shrunk to fit
+    // --max, each side rounded on its own): every pixel of it, edges included, maps into
+    // the window, near where it really is. The bottom row of a default shot of a tall
+    // window used to map past the window and be refused as over a menu.
+    func testEveryPixelOfAWholeWindowShotLandsInTheWindow() {
+        let gen = zip(zip(G.int(40...3000), G.int(40...3000)), G.element([1, 2, 1.5] as [CGFloat]), G.oneOf([G.just(1600), G.int(16...3000)]),
+                      zip(G.double(0...1), G.double(0...1)))
+        forAll(gen) { win, display, maxSide, spot in
+            let window = CGSize(width: win.0, height: win.1)
+            var size = CGSize(width: window.width * display, height: window.height * display)
+            let long = max(size.width, size.height)
+            if long > CGFloat(maxSide) { size = CGSize(width: size.width * CGFloat(maxSide) / long, height: size.height * CGFloat(maxSide) / long) }
+            let picture = CGSize(width: max(1, size.width.rounded()), height: max(1, size.height.rounded()))
+            let s = ShotMap.scale(picture: picture, covering: window)
+            let map = ShotMap(origin: .zero, scale: s, size: picture, windowSize: window)
+            // A pixel anywhere, and the last row and column.
+            for (x, y) in [((picture.width - 1) * spot.0, (picture.height - 1) * spot.1), (picture.width - 1, picture.height - 1), (0, 0)] {
+                guard map.inPicture(x: Double(x), y: Double(y)) else { return "\(x),\(y) not in a \(picture) picture" }
+                let p = map.point(x: Double(x), y: Double(y))
+                guard map.inWindow(p) else { return "\(x),\(y) of \(picture) maps to \(p), outside \(window)" }
+                let c = map.clamped(p)
+                if c.x < 0 || c.y < 0 || c.x >= window.width || c.y >= window.height { return "clamped \(c) outside \(window)" }
+                // Where it really is, per side.
+                let tx = x * window.width / picture.width, ty = y * window.height / picture.height
+                if abs(c.x - tx) > 2 / s + 1 || abs(c.y - ty) > 2 / s + 1 { return "\(x),\(y) lands at \(c), not near \(tx),\(ty)" }
+            }
+            return nil
+        }
+    }
+}

@@ -510,7 +510,7 @@ final class Commands {
         }
         let p = map.point(x: x, y: y)
         guard map.inWindow(p) else { throw CubError("\(fmt(x)),\(fmt(y)) is over a menu or popover, not the window. Use `computercub snap \(target)` and click its ref.") }
-        return p
+        return map.clamped(p)
     }
 
     private func fmt(_ v: Double) -> String { Numbers.format(v) }
@@ -1219,7 +1219,7 @@ final class Commands {
                     Input.post(wheel: lines, at: mid, in: win)
                     usleep(300_000)
                     if let after = Shot.thumb(win), PictureChange.moved(before, after, width: 64) {
-                        let flicks = max(1, Int(Wheel.lines(f.height * 0.4, perLine: Input.flickPoints, up: true)))
+                        let flicks = min(20, max(1, Int(Wheel.lines(f.height * 0.4, perLine: Input.flickPoints, up: true))))
                         for _ in 1..<flicks {
                             Input.post(wheel: lines, at: mid, in: win)
                             usleep(300_000)
@@ -1431,6 +1431,8 @@ final class Commands {
         }
         let (step, request) = Handoffs.shared.ask(window: win.id, message: message)
         if case .busy(let other) = step {
+            // Looking the window up put the "agent at work" mark back while he's in there.
+            Marks.shared.hide(win.id)
             throw CubError("\(userName) already has a handoff open on \(label): \"\(other)\". Wait for that one (`--wait`), then ask for this.")
         }
         // Run again after he clicked Done, it's done: no second panel, and his window
@@ -1444,7 +1446,7 @@ final class Commands {
                 if desk.lastLook(win.id) == nil { desk.saw(Snapshot.lines(win, desk), in: win.id) }
             }
             let frame = win.el.frame
-            DispatchQueue.main.sync { Handoffs.shared.show(window: win.id, message: message, near: frame) }
+            DispatchQueue.main.sync { Handoffs.shared.show(window: win.id, request: request, message: message, near: frame) }
             guard let wait else {
                 return "Over to \(userName) in \(label): \(message)\nThe panel stays up until they click Done. `--wait 300` waits for that."
             }

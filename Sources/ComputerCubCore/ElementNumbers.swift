@@ -12,20 +12,21 @@ public struct ElementNumbers {
     private var next: Int
 
     public init(saved: Int? = nil) {
-        let start = max(1, saved ?? 1)
+        // Only a damaged refs file says more than Int.max / 2 (4.6e18 refs would outlast any
+        // Mac), and counting on from there could overflow and trap, or stop and hand two
+        // controls one number. So it starts afresh: past nothing the run before handed out.
+        let start = saved.map { $0 > Int.max / 2 ? 1 : max(1, $0) } ?? 1
         next = start
         first = start
         reserved = start
     }
 
     // The next number, and whether the reservation grew, so it needs saving.
-    // It stops counting at Int.max rather than overflow and trap, which only a damaged
-    // refs file could get it near.
     public mutating func mint() -> (number: Int, save: Bool) {
         let n = next
-        if next < .max { next += 1 }
+        next += 1
         guard next > reserved else { return (n, false) }
-        reserved = next > .max - 500 ? .max : next + 500
+        reserved = next + 500
         return (n, true)
     }
 }

@@ -9,12 +9,14 @@ final class ElementNumberProperties: XCTestCase {
     func testNoNumberIsReusedAcrossAnyRunOfRestarts() {
         // Each run: how many numbers it hands out, and after which ones a window ref saves.
         let run = zip(G.int(0...1200), G.array(G.int(0...1200), max: 3))
-        let near = G.int(0...3000).map { Int.max - 10_000_000 + $0 }
+        let near = G.int(-3000...3000).map { Int.max / 2 + $0 }
         forAll(zip(G.optional(G.oneOf([G.int(-5...3000), near])), G.array(run, max: 5))) { firstSaved, runs in
             var saved = firstSaved
             var handed = Set<Int>()
             for (count, windowSaves) in runs {
                 var n = ElementNumbers(saved: saved)
+                // Past the cap a damaged file starts afresh, past nothing the last run gave out.
+                if saved.map({ $0 > Int.max / 2 }) == true { handed.removeAll() }
                 if handed.contains(where: { $0 >= n.first }) { return "a number from before reads as current" }
                 for i in 0..<count {
                     if windowSaves.contains(i) { saved = n.reserved }
@@ -34,8 +36,7 @@ final class ElementNumberProperties: XCTestCase {
         forAll(G.oneOf([G.anyInt, G.element([Int.max, Int.max - 1, Int.max - 500, Int.min, 0, -1])])) { saved in
             var n = ElementNumbers(saved: saved)
             let a = n.mint().number, b = n.mint().number
-            // Counting up, unless it's stopped at the very top.
-            return a >= 1 && (b > a || a == .max) && n.reserved >= b
+            return a >= 1 && b > a && n.reserved > b
         }
     }
 }
@@ -240,7 +241,7 @@ final class LifecycleProperties: XCTestCase {
 }
 
 final class HandoffLedgerProperties: XCTestCase {
-    private enum Op { case ask(Int, String), done(Int), wait(Int, Int), later(Double) }
+    private enum Op { case ask(Int, String), done(Int, Int), wait(Int, Int), later(Double) }
 
     // Any run of asks (two tasks), Dones, waits on any request handed out, and time
     // passing, on two windows, against a model: a re-run only skips the panel for the same
@@ -248,7 +249,7 @@ final class HandoffLedgerProperties: XCTestCase {
     // never doubled, and a wait hears "done" exactly when its own request was done.
     func testEachDoneIsHeardByItsOwnRequestOnly() {
         let op = G.oneOf([
-            zip(G.int(0...1), G.element(["sign in", "pick an account"])).map(Op.ask), G.int(0...1).map(Op.done),
+            zip(G.int(0...1), G.element(["sign in", "pick an account"])).map(Op.ask), zip(G.int(0...1), G.int(0...20)).map(Op.done),
             zip(G.int(0...1), G.int(0...20)).map(Op.wait), G.element([1.0, 300, 599, 601, 3600]).map(Op.later),
         ])
         forAll(G.array(op, max: 16)) { ops in
@@ -261,9 +262,12 @@ final class HandoffLedgerProperties: XCTestCase {
             for o in ops {
                 switch o {
                 case .later(let s): now += s
-                case .done(let w):
-                    ledger.done(w, now: now)
-                    if let m = state[w], m.doneAt == nil { state[w]!.doneAt = now; doneIDs.insert(m.id) }
+                case .done(let w, let k):
+                    // A Done from the window's current panel, or from a stale one.
+                    let id = issued.isEmpty ? 0 : issued[k % issued.count].id
+                    if ledger.pending(w, id: id) != (state[w].map { $0.id == id && $0.doneAt == nil } ?? false) { return "pending wrong" }
+                    ledger.done(w, id: id, now: now)
+                    if let m = state[w], m.id == id, m.doneAt == nil { state[w]!.doneAt = now; doneIDs.insert(m.id) }
                 case .wait(_, let k):
                     guard !issued.isEmpty else { continue }
                     let (w, id) = issued[k % issued.count]
@@ -298,10 +302,15 @@ final class HandoffLedgerProperties: XCTestCase {
     func testARerunAfterDoneIsDoneWithoutASecondPanel() {
         var l = HandoffLedger<Int>()
         let t = Date(timeIntervalSinceReferenceDate: 0)
-        XCTAssertEqual(l.ask(3, message: "sign in", now: t).step, .show)
-        l.done(3, now: t + 310)
-        XCTAssertEqual(l.ask(3, message: "pick an account", now: t + 315).step, .show)
-        l.done(3, now: t + 316)
+        let signIn = l.ask(3, message: "sign in", now: t)
+        XCTAssertEqual(signIn.step, .show)
+        l.done(3, id: signIn.id, now: t + 310)
+        let pick = l.ask(3, message: "pick an account", now: t + 315)
+        XCTAssertEqual(pick.step, .show)
+        // The sign-in panel's Done, from a panel left over, finishes nothing now.
+        l.done(3, id: signIn.id, now: t + 315.5)
+        XCTAssertTrue(l.pending(3, id: pick.id))
+        l.done(3, id: pick.id, now: t + 316)
         XCTAssertEqual(l.ask(3, message: "pick an account", now: t + 320).step, .alreadyDone)
         XCTAssertEqual(l.ask(3, message: "pick an account", now: t + 330).step, .show)
     }
@@ -313,7 +322,7 @@ final class HandoffLedgerProperties: XCTestCase {
         let first = l.ask(3, message: "sign in", now: t).id
         XCTAssertEqual(l.ask(3, message: "pick an account", now: t + 1).step, .busy("sign in"))
         XCTAssertEqual(l.ask(3, message: "sign in", now: t + 2).step, .alreadyUp)
-        l.done(3, now: t + 3)
+        l.done(3, id: first, now: t + 3)
         XCTAssertTrue(l.finished(3, id: first))
         XCTAssertEqual(l.ask(3, message: "pick an account", now: t + 4).step, .show)
     }
@@ -324,7 +333,7 @@ final class HandoffLedgerProperties: XCTestCase {
         var l = HandoffLedger<Int>()
         let t = Date(timeIntervalSinceReferenceDate: 0)
         let first = l.ask(3, message: "sign in", now: t).id
-        l.done(3, now: t + 1)
+        l.done(3, id: first, now: t + 1)
         XCTAssertTrue(l.finished(3, id: first))
         let second = l.ask(3, message: "approve", now: t + 1.1).id
         XCTAssertTrue(l.finished(3, id: first))
@@ -333,7 +342,7 @@ final class HandoffLedgerProperties: XCTestCase {
 }
 
 final class WheelProperties: XCTestCase {
-    // Bursts add up to the scroll (Wheel.lines keeps it to 1,000), all one way, none empty or bigger than a wheel's.
+    // Bursts add up to the scroll (Wheel.lines keeps it to 300), all one way, none empty or bigger than a wheel's.
     func testBurstsAddUpAndStaySmall() {
         forAll(G.oneOf([G.int(-200...200), G.int(-10_000...10_000)]).map(Int32.init)) { lines in
             let b = Wheel.bursts(lines)
@@ -347,7 +356,7 @@ final class WheelProperties: XCTestCase {
         let h = G.oneOf([G.double(0...5000), G.element([CGFloat.nan, .infinity, -.infinity, 1e300, -50])])
         forAll(zip(h, G.bool)) { points, up in
             let n = Wheel.lines(points, perLine: 9, up: up)
-            let size = points.isFinite ? Int32(min(max((points / 9).rounded(), 0), 1000)) : 0
+            let size = points.isFinite ? Int32(min(max((points / 9).rounded(), 0), 300)) : 0
             return n == (up ? size : -size)
         }
     }

@@ -4,7 +4,7 @@ import CoreGraphics
 public enum Wheel {
     // Lines to scroll `points` of a window. Any AX height gives an answer: Int32 of a
     // non-finite or huge one traps, and the cap keeps a bogus one to a few seconds of bursts.
-    public static let most: Int32 = 1000
+    public static let most: Int32 = 300
     public static func lines(_ points: CGFloat, perLine: CGFloat, up: Bool) -> Int32 {
         let n = (points / perLine).rounded()
         let clamped = n.isFinite ? Int32(min(max(n, 0), CGFloat(most))) : 0

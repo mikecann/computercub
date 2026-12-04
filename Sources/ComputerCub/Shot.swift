@@ -42,8 +42,7 @@ enum Shot {
         let done = DispatchSemaphore(value: 0)
         let id = win.id
         let shrink = crop == nil
-        // 0 or less made an empty capture, and a few pixels one whose sides round apart.
-        let maxSide = maxSide > 0 ? Swift.max(32, maxSide) : 1600
+        let maxSide = maxSide > 0 ? maxSide : 1600  // 0 or less made an empty capture
         let extra = Set(overlays.map(\.id))
         // Where the picture's top-left is on screen, for cropping to an element.
         var origin = win.el.frame?.origin ?? .zero
@@ -75,8 +74,8 @@ enum Shot {
                 if shrink, long > CGFloat(maxSide) {
                     size = CGSize(width: size.width * CGFloat(maxSide) / long, height: size.height * CGFloat(maxSide) / long)
                 }
-                cfg.width = Swift.max(1, Int(size.width))
-                cfg.height = Swift.max(1, Int(size.height))
+                cfg.width = Swift.max(1, Int(size.width.rounded()))
+                cfg.height = Swift.max(1, Int(size.height.rounded()))
                 cfg.showsCursor = false
                 cfg.ignoreShadowsSingleWindow = true
                 box.image = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: cfg)
@@ -92,7 +91,7 @@ enum Shot {
         // The window's frame now, in case the capture took a moment. Its size is what a
         // later click checks against.
         let wf = win.el.frame ?? .null
-        let s = wf.width > 0 ? CGFloat(image.width) / (overlays.isEmpty ? wf.width : area.width) : 0
+        let s = ShotMap.scale(picture: CGSize(width: image.width, height: image.height), covering: overlays.isEmpty ? wf.size : area.size)
         var corner = origin
         if let crop, s > 0, let r = ShotMap.crop(crop, origin: origin, scale: s, picture: CGSize(width: image.width, height: image.height)) {
             if let c = image.cropping(to: r) {
