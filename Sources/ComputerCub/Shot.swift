@@ -78,6 +78,9 @@ enum Shot {
                 }
                 cfg.width = Swift.max(1, Int(size.width.rounded()))
                 cfg.height = Swift.max(1, Int(size.height.rounded()))
+                // Stretch to exactly this size each way, as ShotMap assumes, rather than
+                // keep the aspect ratio and pad: the sides were rounded on their own.
+                cfg.preservesAspectRatio = false
                 cfg.showsCursor = false
                 cfg.ignoreShadowsSingleWindow = true
                 box.image = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: cfg)
@@ -90,10 +93,9 @@ enum Shot {
         if let e = box.error { throw e }
         guard var image = box.image else { throw CubError("The screenshot came back empty.") }
 
-        // A window that moved or resized meanwhile makes the picture's spots wrong: a
-        // composited shot is of the screen where the window was.
-        if let now = win.el.frame, !frame.isNull,
-           [now.minX - frame.minX, now.minY - frame.minY, now.width - frame.width, now.height - frame.height].contains(where: { abs($0) > 0.5 }) {
+        // A window that resized meanwhile makes the picture's spots wrong. So does one that
+        // moved, for a composited shot: that's of the screen where the window was.
+        if !frame.isNull, box.composited ? win.el.frame != frame : win.el.frame.map({ $0.size != frame.size }) == true {
             throw CubError("The window moved or resized while the shot was taken. Take it again.")
         }
         // The picture's top-left on screen, and pixels per point each way.
@@ -146,6 +148,9 @@ enum Shot {
                 let cfg = SCStreamConfiguration()
                 cfg.width = width
                 cfg.height = max(1, Int(Double(width) * w.frame.height / max(w.frame.width, 1)))
+                // Stretch to exactly this size each way, as ShotMap assumes, rather than
+                // keep the aspect ratio and pad: the sides were rounded on their own.
+                cfg.preservesAspectRatio = false
                 cfg.showsCursor = false
                 cfg.ignoreShadowsSingleWindow = true
                 box.image = try? await SCScreenshotManager.captureImage(contentFilter: SCContentFilter(desktopIndependentWindow: w), configuration: cfg)
