@@ -242,11 +242,11 @@ final class LifecycleProperties: XCTestCase {
 
 final class HandoffLedgerProperties: XCTestCase {
     private typealias Ledger = HandoffLedger<Int, Int>
-    private enum Op { case ask(Int, Int, String), done(Int, Int), heard(Int, Int), claim(Int, String), later(Double) }
-    private static let targets = ["w1", "w2"]
+    private enum Op { case ask(Int, Int, Int, String), done(Int, Int), heard(Int, Int, Int), claim(Int, String), later(Double) }
+    private static let targets = ["w1", "Chrome"]
 
-    // Any run of asks (two agent sessions, two tasks, two windows, each window under its
-    // own name), Dones (from current panels or stale ones), the replies saying so going
+    // Any run of asks (two agent sessions, two tasks, two windows, each named either of two
+    // ways), Dones (from current panels or stale ones), the replies saying so going
     // out, claims, and time passing, against a model: a panel waiting for him is never
     // doubled and a different task waits its turn; a claim finds exactly the requests its
     // session asked for under that name, that he's done in the last 10 minutes, and it
@@ -254,8 +254,8 @@ final class HandoffLedgerProperties: XCTestCase {
     func testEachDoneIsHeardByWhoAskedOnly() {
         let message = G.element(["sign in", "pick an account"])
         let op = G.oneOf([
-            zip(G.int(0...1), G.int(0...1), message).map(Op.ask), zip(G.int(0...1), G.int(0...20)).map(Op.done),
-            zip(G.int(0...20), G.int(0...1)).map(Op.heard), zip(G.int(0...1), message).map(Op.claim),
+            zip(zip(G.int(0...1), G.int(0...1)), G.int(0...1), message).map { Op.ask($0.0, $0.1, $1, $2) }, zip(G.int(0...1), G.int(0...20)).map(Op.done),
+            zip(G.int(0...20), G.int(0...1), G.int(0...1)).map(Op.heard), zip(G.int(0...1), message).map(Op.claim),
             G.element([1.0, 300, 599, 601, 3600]).map(Op.later),
         ])
         forAll(G.array(op, max: 24)) { ops in
@@ -275,24 +275,26 @@ final class HandoffLedgerProperties: XCTestCase {
                     if ledger.pending(w, id: id) != (up[w]?.id == id) { return "pending wrong" }
                     ledger.done(w, id: id, now: now)
                     if let r = up[w], r.id == id { up[w] = nil; dones.append(Done(r: r, at: now, unheard: r.askers)) }
-                case .heard(let k, let session):
+                case .heard(let k, let session, let name):
                     guard !issued.isEmpty else { continue }
-                    let id = issued[k % issued.count]
-                    for t in Self.targets {
-                        ledger.heard(id, session: session, target: t)
-                        for i in dones.indices where dones[i].r.id == id { dones[i].unheard.removeAll { $0 == Asker(session: session, target: t) } }
-                    }
+                    let id = issued[k % issued.count], t = Self.targets[name]
+                    ledger.heard(id, session: session, target: t)
+                    for i in dones.indices where dones[i].r.id == id { dones[i].unheard.removeAll { $0 == Asker(session: session, target: t) } }
                 case .claim(let session, let message):
                     for t in Self.targets {
                         let expect = dones.last { $0.r.message == message && $0.unheard.contains(Asker(session: session, target: t)) && now.timeIntervalSince($0.at) < 600 }
                         let got = ledger.claim(session: session, target: t, message: message, now: now)
                         if got?.id != expect?.r.id || got?.window != expect?.r.w { return "claim by \(session) for \(t) gave \(String(describing: got))" }
                     }
-                case .ask(let w, let session, let message):
-                    let asker = Asker(session: session, target: Self.targets[w])
-                    let (step, id) = ledger.ask(w, session: session, target: asker.target, message: message)
+                case .ask(let w, let session, let name, let message):
+                    let asker = Asker(session: session, target: Self.targets[name])
+                    let (step, id) = ledger.ask(w, session: session, target: asker.target, message: message, now: now)
                     let expect: Ledger.Step
-                    if var r = up[w] {
+                    if let i = dones.indices.last(where: { dones[$0].r.message == message && dones[$0].unheard.contains(asker) && now.timeIntervalSince(dones[$0].at) < 600 }),
+                       dones[i].r.w == w {
+                        expect = .alreadyDone
+                        if id != dones[i].r.id { return "done, but another request" }
+                    } else if var r = up[w] {
                         expect = r.message == message ? .alreadyUp : .busy(r.message)
                         if id != r.id { return "pending, but another request" }
                         if expect == .alreadyUp, !r.askers.contains(asker) { r.askers.append(asker); up[w] = r }
@@ -314,7 +316,7 @@ final class HandoffLedgerProperties: XCTestCase {
     func testARerunAfterDoneIsDoneWithoutASecondPanel() {
         var l = Ledger()
         let t = Date(timeIntervalSinceReferenceDate: 0)
-        let signIn = l.ask(3, session: 1, target: "w3", message: "sign in")
+        let signIn = l.ask(3, session: 1, target: "w3", message: "sign in", now: t)
         XCTAssertEqual(signIn.step, .show)
         l.done(3, id: signIn.id, now: t + 310)
         XCTAssertEqual(l.claim(session: 1, target: "w3", message: "sign in", now: t + 311)?.id, signIn.id)
@@ -322,11 +324,26 @@ final class HandoffLedgerProperties: XCTestCase {
         XCTAssertEqual(l.claim(session: 1, target: "w3", message: "sign in", now: t + 312)?.id, signIn.id)
         l.heard(signIn.id, session: 1, target: "w3")
         XCTAssertNil(l.claim(session: 1, target: "w3", message: "sign in", now: t + 313))
-        let pick = l.ask(3, session: 1, target: "w3", message: "pick an account")
+        let pick = l.ask(3, session: 1, target: "w3", message: "pick an account", now: t)
         XCTAssertEqual(pick.step, .show)
         // The sign-in panel's Done, from a panel left over, finishes nothing now.
         l.done(3, id: signIn.id, now: t + 315.5)
         XCTAssertTrue(l.pending(3, id: pick.id))
+    }
+
+    // One session asking about one window under two names hears each separately; and a
+    // Done between a retry's claim and its ask is still done, not a second panel.
+    func testEachNameIsHeardOnItsOwnAndALateDoneCounts() {
+        var l = Ledger()
+        let t = Date(timeIntervalSinceReferenceDate: 0)
+        let a = l.ask(3, session: 1, target: "Chrome", message: "sign in", now: t).id
+        XCTAssertEqual(l.ask(3, session: 1, target: "w3", message: "sign in", now: t).step, .alreadyUp)
+        XCTAssertNil(l.claim(session: 1, target: "w3", message: "sign in", now: t + 1))
+        l.done(3, id: a, now: t + 2)
+        XCTAssertEqual(l.ask(3, session: 1, target: "w3", message: "sign in", now: t + 3).step, .alreadyDone)
+        l.heard(a, session: 1, target: "w3")
+        XCTAssertNil(l.claim(session: 1, target: "w3", message: "sign in", now: t + 4))
+        XCTAssertEqual(l.claim(session: 1, target: "Chrome", message: "sign in", now: t + 4)?.id, a)
     }
 
     // The review panel's cases (4 Dec 2026). A's wait ran out and Mike clicked Done. B
@@ -336,12 +353,12 @@ final class HandoffLedgerProperties: XCTestCase {
     func testADoneIsKeptForWhoAsked() {
         var l = Ledger()
         let t = Date(timeIntervalSinceReferenceDate: 0)
-        let a = l.ask(3, session: 1, target: "Chrome", message: "sign in").id
-        XCTAssertEqual(l.ask(3, session: 2, target: "w3", message: "sign in").step, .alreadyUp)
+        let a = l.ask(3, session: 1, target: "Chrome", message: "sign in", now: t).id
+        XCTAssertEqual(l.ask(3, session: 2, target: "w3", message: "sign in", now: t).step, .alreadyUp)
         l.done(3, id: a, now: t + 90)
         l.heard(a, session: 2, target: "w3")
         XCTAssertNil(l.claim(session: 2, target: "w3", message: "sign in", now: t + 91))
-        XCTAssertEqual(l.ask(3, session: 3, target: "w3", message: "pick an account").step, .show)
+        XCTAssertEqual(l.ask(3, session: 3, target: "w3", message: "pick an account", now: t).step, .show)
         XCTAssertNil(l.claim(session: 1, target: "w99", message: "sign in", now: t + 92))
         XCTAssertEqual(l.claim(session: 1, target: "Chrome", message: "sign in", now: t + 93)?.window, 3)
         XCTAssertNil(l.claim(session: 1, target: "Chrome", message: "sign in", now: t + 90 + 600))

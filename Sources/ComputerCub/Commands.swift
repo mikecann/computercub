@@ -1407,9 +1407,11 @@ final class Commands {
         // A covered GPUI window's picture is whatever it last drew, so a shot of it could
         // show a page it has since left, and a click aimed from it would land wrong.
         if Input.isGPUI(win.pid), Input.covered(win) { Input.redraw(win) }
-        // An element with no frame isn't the whole window either.
-        if let el, el.frame == nil { throw CubError("\(target) doesn't say where it is, so there's nothing of it to shoot. Shoot the whole window.") }
-        let taken = try Shot.capture(win, crop: el?.frame, maxSide: max, overlays: desk.overlays(of: win))
+        // An element with no frame isn't the whole window either. Read once: it could be
+        // gone by a second read.
+        let crop = el?.frame
+        if el != nil, crop == nil { throw CubError("\(target) doesn't say where it is, so there's nothing of it to shoot. Shoot the whole window.") }
+        let taken = try Shot.capture(win, crop: crop, maxSide: max, overlays: desk.overlays(of: win))
         desk.took(taken.map, in: win.id)
         return [taken.line, shared].compactMap { $0 }.joined(separator: "\n")
     }
@@ -1423,18 +1425,25 @@ final class Commands {
         }
         guard !Thread.isMainThread else { throw CubError("handoff needs the ComputerCub app; run the installed `computercub`.") }
         if screenLocked { throw CubError(ScreenLock.refusal(user: userName)) }
-        // The same command run again after he clicked Done: it's done, wherever that window
-        // has got to (signing in often closes it). Heard once the reply's on its way.
-        if let done = Handoffs.shared.claim(session: session, target: target, message: message) {
-            let reply = work.sync { () -> String in
+        // He's done it, and this caller hasn't heard: say so (with what changed, if the
+        // window's still there), and count it heard, and the changes seen, only once the
+        // reply has reached the caller, so one that's gone by then can run it again.
+        func done(_ request: Int, in id: CGWindowID) -> String {
+            let (reply, seen) = work.sync { () -> (String, [String]?) in
                 desk.agent = agent
                 desk.session = session
-                guard let win = try? desk.window(target), win.id == done.window, win.el.isAlive else { return "\(userName)'s done; that window has closed." }
+                guard let win = desk.window(id: id), win.el.isAlive else { return ("\(userName)'s done; that window has closed.", nil) }
                 return finished(win)
             }
-            Service.afterReply { Handoffs.shared.heard(done.request, session: session, target: target) }
+            Service.afterReply {
+                Handoffs.shared.heard(request, session: session, target: target)
+                if let seen { self.work.sync { self.desk.session = session; self.desk.saw(seen, in: id) } }
+            }
             return reply
         }
+        // The same command run again after he clicked Done, wherever that window has got
+        // to (signing in often closes it).
+        if let d = Handoffs.shared.claim(session: session, target: target, message: message) { return done(d.request, in: d.window) }
         let (win, label) = try work.sync { () throws -> (Win, String) in
             desk.agent = agent
             desk.session = session
@@ -1444,37 +1453,37 @@ final class Commands {
         let (step, request) = Handoffs.shared.ask(window: win.id, session: session, target: target, message: message)
         // Looking the window up put the "agent at work" mark back; it's Mike's turn in there.
         Marks.shared.hide(win.id)
-        if case .busy(let other) = step {
+        switch step {
+        case .busy(let other):
             throw CubError("\(userName) already has a handoff open on \(label): \"\(other)\". Wait for that one (`--wait`), then ask for this.")
+        case .alreadyDone: return done(request, in: win.id)
+        case .show, .alreadyUp: break
         }
         let frame = win.el.frame
-        DispatchQueue.main.sync {
-            // On the main thread, where Done is clicked, so he can't click it between this
-            // check and his window coming forward, then find it pulled back in front of him.
-            guard Handoffs.shared.pending(window: win.id, request: request) else { return }
-            Input.bringForward(win)
-            Handoffs.shared.show(window: win.id, request: request, message: message, near: frame)
+        // In turn with other commands, so his window doesn't come forward in the middle of
+        // one typing into another window of the app; and the check and the raise on the
+        // main thread, where Done is clicked, so he can't click it in between and then find
+        // the window pulled back in front of him.
+        work.sync {
+            DispatchQueue.main.sync {
+                guard Handoffs.shared.pending(window: win.id, request: request) else { return }
+                Input.bringForward(win)
+                Handoffs.shared.show(window: win.id, request: request, message: message, near: frame)
+            }
         }
         guard let wait else {
             return "Over to \(userName) in \(label): \(message)\nThe panel stays up until they click Done. `--wait 300` waits for that."
         }
-        guard Handoffs.shared.wait(window: win.id, request: request, timeout: wait) else {
+        guard Handoffs.shared.wait(window: win.id, request: request, timeout: wait, gone: Service.callerGone) else {
             return "Still with \(userName) after \(Numbers.format(wait)) s. Run the same command to keep waiting."
         }
-        let reply = work.sync { () -> String in
-            desk.session = session
-            guard win.el.isAlive else { return "\(userName)'s done; \(label) has closed." }
-            return finished(win)
-        }
-        Service.afterReply { Handoffs.shared.heard(request, session: session, target: target) }
-        return reply
+        return done(request, in: win.id)
     }
 
-    // On the work queue: what changed while Mike was in there.
-    private func finished(_ win: Win) -> String {
+    // On the work queue: what changed while Mike was in there, and the look to remember.
+    private func finished(_ win: Win) -> (String, [String]) {
         let lines = Snapshot.lines(win, desk)
         let d = SnapDiff.diff(desk.lastLook(win.id), lines)
-        desk.saw(lines, in: win.id)
-        return "\(userName)'s done.\n\(desk.header(win))\(d.full ? "" : " (changes)")\n\(d.text)"
+        return ("\(userName)'s done.\n\(desk.header(win))\(d.full ? "" : " (changes)")\n\(d.text)", lines)
     }
 }

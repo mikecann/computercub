@@ -18,7 +18,7 @@ final class Handoffs: NSObject {
 
     // Any thread. See HandoffLedger.
     func ask(window id: CGWindowID, session: pid_t?, target: String, message: String) -> (step: HandoffLedger<CGWindowID, pid_t?>.Step, request: Int) {
-        locked { let (step, id) = $0.ask(id, session: session, target: target, message: message); return (step, id) }
+        locked { let (step, id) = $0.ask(id, session: session, target: target, message: message, now: Date()); return (step, id) }
     }
 
     func claim(session: pid_t?, target: String, message: String) -> (request: Int, window: CGWindowID)? {
@@ -100,10 +100,12 @@ final class Handoffs: NSObject {
         panels.removeValue(forKey: id)?.panel.close()
     }
 
-    // Any thread but main. True once Mike clicks Done on that request, false at the timeout.
-    func wait(window id: CGWindowID, request: Int, timeout: TimeInterval) -> Bool {
+    // Any thread but main. True once Mike clicks Done on that request; false at the
+    // timeout, or once the caller's `gone`, rather than keep a thread waiting for nobody.
+    func wait(window id: CGWindowID, request: Int, timeout: TimeInterval, gone: () -> Bool) -> Bool {
         let end = Date().addingTimeInterval(timeout)
         while true {
+            if gone() { return false }
             if !pending(window: id, request: request) { return true }
             // Checked once more after the last sleep, so a Done during it counts.
             let left = end.timeIntervalSinceNow

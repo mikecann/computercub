@@ -96,28 +96,42 @@ enum Service {
         setsockopt(c, SOL_SOCKET, SO_NOSIGPIPE, &on, socklen_t(MemoryLayout<Int32>.size))
         // Clients send their one line straight away; one that never does (an `nc -U` left
         // open) would otherwise hold this thread and its descriptor for good.
-        var patience = timeval(tv_sec: 30, tv_usec: 0)
-        setsockopt(c, SOL_SOCKET, SO_RCVTIMEO, &patience, socklen_t(MemoryLayout<timeval>.size))
-        guard let line = Wire.readLine(c),
+        guard let line = Wire.readLine(c, seconds: 30),
               let req = try? JSONSerialization.jsonObject(with: line) as? [String: Any],
               let args = req["args"] as? [String] else { return }
-        let hooks = AfterReply()
+        // This CLI says when it has the reply ("ack"): a reply written into the socket's
+        // buffer can still die with a client killed before it reads it. For other clients,
+        // the write going through is the best sign there is.
+        let acks = req["ack"] as? Bool == true
+        let hooks = AfterReply(fd: c, acks: acks)
         Thread.current.threadDictionary[AfterReply.key] = hooks
         let reply = Commands.shared.run(args, agent: req["agent"] as? String, session: (req["session"] as? NSNumber)?.int32Value)
-        if Wire.send(c, ["ok": reply.ok, "out": reply.out, "restart": reply.restart]) { hooks.run() }
+        guard Wire.send(c, ["ok": reply.ok, "out": reply.out, "restart": reply.restart]) else { return }
+        if !acks || Wire.readLine(c, most: 64, seconds: 10) != nil { hooks.run() }
     }
 
-    // Runs `then` once this request's reply has been sent, or now outside a socket request.
-    // Not if the caller has gone by then: what the reply says (a handoff done) isn't
-    // taken as known.
+    // Runs `then` once this request's reply has reached its caller, or now outside a
+    // socket request. Not if the caller has gone by then: what the reply says (a handoff
+    // done) isn't taken as known.
     static func afterReply(_ then: @escaping () -> Void) {
         guard let hooks = Thread.current.threadDictionary[AfterReply.key] as? AfterReply else { return then() }
         hooks.list.append(then)
     }
 
+    // Whether this request's caller has hung up (its runner gave up on a long wait), so
+    // waiting on is for nobody. Only for a client that acknowledges: it sends nothing
+    // more until it has the reply, so anything to read before then is the end.
+    static func callerGone() -> Bool {
+        guard let hooks = Thread.current.threadDictionary[AfterReply.key] as? AfterReply, hooks.acks else { return false }
+        var p = pollfd(fd: hooks.fd, events: Int16(POLLIN), revents: 0)
+        return poll(&p, 1, 0) > 0
+    }
+
     private final class AfterReply {
         static let key = "computercub.afterReply"
+        let fd: Int32, acks: Bool
         var list: [() -> Void] = []
+        init(fd: Int32, acks: Bool) { (self.fd, self.acks) = (fd, acks) }
         func run() { list.forEach { $0() } }
     }
 }
@@ -172,12 +186,13 @@ enum Client {
         defer { close(fd) }
         var on: Int32 = 1
         setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &on, socklen_t(MemoryLayout<Int32>.size))
-        var req: [String: Any] = ["args": args]
+        var req: [String: Any] = ["args": args, "ack": true]
         req["session"] = Int(Agent.session())
         if let me = Agent.caller() { req["agent"] = me.name }
         Wire.send(fd, req)
-        guard let line = Wire.readLine(fd, most: nil, seconds: nil),
-              let reply = try? JSONSerialization.jsonObject(with: line) as? [String: Any] else {
+        let line = Wire.readLine(fd, most: nil, seconds: nil)
+        if line != nil { Wire.send(fd, ["ack": true]) }
+        guard let line, let reply = try? JSONSerialization.jsonObject(with: line) as? [String: Any] else {
             // Almost always the app being stopped mid-command, by a reinstall or `computercub quit`.
             let message = Paths.isDev
                 ? "no valid reply from the private service at \(Paths.socket). The command's outcome is unknown; stop, do not retry or replace the service."
@@ -277,14 +292,22 @@ enum Wire {
     // could otherwise hold a thread and grow for good. A client reading a reply passes nil
     // for both: a reply is as long as it is, and takes as long as the command does (a
     // handoff's --wait).
+    // The time is the system's uptime, which a clock change can't stretch, and each read
+    // waits no longer than what's left of it.
     static func readLine(_ fd: Int32, most: Int? = 16 << 20, seconds: TimeInterval? = 120) -> Data? {
         var data = Data()
         var buf = [UInt8](repeating: 0, count: 65536)
-        let end = seconds.map { Date().addingTimeInterval($0) } ?? .distantFuture
+        let end = seconds.map { ProcessInfo.processInfo.systemUptime + $0 }
         while true {
+            if let end {
+                let left = end - ProcessInfo.processInfo.systemUptime
+                guard left > 0 else { return nil }
+                var patience = timeval(tv_sec: Int(left), tv_usec: Int32((left - left.rounded(.down)) * 1_000_000))
+                setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &patience, socklen_t(MemoryLayout<timeval>.size))
+            }
             let n = read(fd, &buf, buf.count)
             if n < 0 && errno == EINTR { continue }
-            if n <= 0 || Date() > end { return nil }
+            if n <= 0 || end.map({ ProcessInfo.processInfo.systemUptime > $0 }) == true { return nil }
             let nl = buf[0..<n].firstIndex(of: 0x0a)
             data.append(contentsOf: buf[0..<(nl ?? n)])
             if let most, data.count > most { return nil }

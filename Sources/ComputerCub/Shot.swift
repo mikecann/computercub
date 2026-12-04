@@ -49,6 +49,12 @@ enum Shot {
         let frame = win.el.frame ?? .null
         let extra = frame.isNull ? [] : Set(overlays.map(\.id))
         let area = overlays.reduce(frame) { $0.union($1.frame) }
+        // Which of them are in front of the window, from the window list (front to back),
+        // read with them rather than after the capture, when one could have closed and
+        // dropped out though the picture still shows it.
+        let order = (CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] ?? [])
+            .compactMap { $0[kCGWindowNumber as String] as? Int }.map(CGWindowID.init)
+        let mine = order.firstIndex(of: win.id) ?? order.count
         Task.detached {
             do {
                 let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false)
@@ -115,11 +121,7 @@ enum Shot {
             corner = CGPoint(x: corner.x + r.minX / s.width, y: corner.y + r.minY / s.height)
         }
         // What the picture shows in front of the window (its popovers and menus, on any
-        // layer), which a click mustn't go through: it'd reach the window, not them. The
-        // window list runs front to back.
-        let order = (CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] ?? [])
-            .compactMap { $0[kCGWindowNumber as String] as? Int }.map(CGWindowID.init)
-        let mine = order.firstIndex(of: win.id) ?? order.count
+        // layer), which a click mustn't go through: it'd reach the window, not them.
         let floating = box.composited == nil ? [] : overlays.filter { o in order.firstIndex(of: o.id).map { $0 < mine } ?? false }
             .map { $0.frame.offsetBy(dx: -frame.minX, dy: -frame.minY) }
         let map = s.width > 0 ? ShotMap(origin: CGPoint(x: corner.x - frame.minX, y: corner.y - frame.minY), scale: s,

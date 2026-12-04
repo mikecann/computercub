@@ -98,8 +98,10 @@ final class Desktop {
         // Only windows still open in the same app, and not from before a reboot: window
         // ids and pids start again then, and a saved w3 could name another app's window
         // that happened to get both numbers.
-        // (A file from before boots were saved has none, and still gets the checks below.)
-        if let boot = saved["boot"] as? Int, boot != Self.boot { return }
+        // A file from before boots were saved has none: then it's from before this boot
+        // if it was last written before it.
+        let written = (try? FileManager.default.attributesOfItem(atPath: Self.refsFile.path)[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0
+        guard (saved["boot"] as? Int).map({ $0 == Self.boot }) ?? (written >= Double(Self.boot)) else { return }
         var open: [Int: Int] = [:]
         for w in CGWindowListCopyWindowInfo([.optionAll], kCGNullWindowID) as? [[String: Any]] ?? [] {
             if let id = w[kCGWindowNumber as String] as? Int, let pid = w[kCGWindowOwnerPID as String] as? Int { open[id] = pid }
@@ -274,6 +276,9 @@ final class Desktop {
             throw CubError("No app like \"\(query)\" is running. Running: \(apps().compactMap(\.localizedName).joined(separator: ", "))")
         }
     }
+
+    // The window with that id, if it has a ref and is still open.
+    func window(id: CGWindowID) -> Win? { windowRefs[id].flatMap { try? window($0) } }
 
     // A window can be named as w3, an element ref (its window), an app ("Finder"), an app
     // and part of a title ("Chrome:Web Store"), or "front" for whatever Mike is looking at.

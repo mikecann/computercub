@@ -738,7 +738,9 @@ enum Input {
         CGPoint(x: min(max(local.x, 0), max(0, w.width - 0.5)), y: min(max(local.y, 0), max(0, w.height - 0.5)))
     }
 
-    private static func send(_ type: CGEventType, at local: CGPoint, in win: Win, frame w: CGRect, n: Int64, _ src: CGEventSource?, delta: CGPoint = .zero) {
+    private static func send(_ type: CGEventType, at local: CGPoint, in win: Win, frame: CGRect, n: Int64, _ src: CGEventSource?, delta: CGPoint = .zero) {
+        // The frame now, just before the event, not as it was before the pauses between them.
+        let w = win.el.frame ?? frame
         let local = inside(local, w)
         let p = CGPoint(x: w.minX + local.x, y: w.minY + local.y)
         guard let e = CGEvent(mouseEventSource: src, mouseType: type, mouseCursorPosition: p, mouseButton: .left) else { return }
@@ -840,7 +842,9 @@ enum Input {
     static func click(at local: CGPoint, in win: Win, double: Bool) throws {
         try inFront(win) {
             let p = try onScreen(local, in: win)
-            realClick(at: p, double: double, hold: positionHold)
+            guard realClick(at: p, double: double, hold: positionHold, stillThere: { win.el.frame?.contains(p) == true }) else {
+                throw CubError("The window moved or changed size just as it was clicked, so it wasn't. Take a new shot.")
+            }
         }
     }
 
@@ -907,7 +911,10 @@ enum Input {
         e?.post(tap: .cghidEventTap)
     }
 
-    private static func realClick(at p: CGPoint, double: Bool, hold: useconds_t = 20_000) {
+    // False, with no click, if `stillThere` says the spot has gone from under the pointer
+    // in the pause after moving it (the window shrank or moved).
+    @discardableResult
+    private static func realClick(at p: CGPoint, double: Bool, hold: useconds_t = 20_000, stillThere: () -> Bool = { true }) -> Bool {
         // Inside inFront, its record, made after this one, stands; click <ref> --pointer
         // calls this on its own.
         let human = humanNow()
@@ -915,6 +922,10 @@ enum Input {
         let saved = CGEvent(source: nil)?.location
         movePointer(to: p)
         usleep(40_000)
+        guard stillThere() else {
+            if let saved { CGWarpMouseCursorPosition(saved) }
+            return false
+        }
         for n in 1...(double ? 2 : 1) {
             for type in [CGEventType.leftMouseDown, .leftMouseUp] {
                 guard let e = CGEvent(mouseEventSource: nil, mouseType: type, mouseCursorPosition: p, mouseButton: .left) else { continue }
@@ -929,6 +940,7 @@ enum Input {
             usleep(60_000)
             CGWarpMouseCursorPosition(saved)
         }
+        return true
     }
 }
 

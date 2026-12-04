@@ -14,6 +14,7 @@ public struct HandoffLedger<Window: Hashable, Session: Equatable> {
     public enum Step: Equatable {
         case show  // a new panel
         case alreadyUp  // the same thing's waiting for him; bring it forward and wait on it
+        case alreadyDone  // he's done it and this asker hasn't been told; nothing to show
         case busy(String)  // another task's panel is up there; this one waits its turn
     }
 
@@ -42,8 +43,10 @@ public struct HandoffLedger<Window: Hashable, Session: Equatable> {
     public init() {}
 
     // An agent session asks Mike to do `message` in window `w`, named as `target`. The id is
-    // what to wait on. Check `claim` first, for one he's already done.
-    public mutating func ask(_ w: Window, session: Session, target: String, message: String) -> (step: Step, id: Int) {
+    // what to wait on. One he's done and it hasn't heard counts, even if he clicked Done a
+    // moment ago, between a `claim` that found nothing and this.
+    public mutating func ask(_ w: Window, session: Session, target: String, message: String, now: Date) -> (step: Step, id: Int) {
+        if let d = claim(session: session, target: target, message: message, now: now), d.window == w { return (.alreadyDone, d.id) }
         let asker = Asker(session: session, target: target)
         if var r = up[w] {
             // One panel a window: a different task waiting on his Done for this one would
