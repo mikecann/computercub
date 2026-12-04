@@ -237,46 +237,52 @@ final class LifecycleProperties: XCTestCase {
 }
 
 final class HandoffLedgerProperties: XCTestCase {
-    private enum Op { case ask(Int), done(Int), wait(Int), later(Double) }
+    private enum Op { case ask(Int, String), done(Int), wait(Int, Int), later(Double) }
 
-    // Any run of asks, Dones, waits and time passing, two windows: each Done is heard by
-    // a re-run at most once, a re-run only skips the panel for a Done nobody heard in the
-    // last 10 minutes, a panel waiting for him is never doubled, and a wait is told
-    // "done" only after a Done (or when there's nothing to wait for).
-    func testEachDoneIsHeardAndNeverAskedTwice() {
+    // Any run of asks (two tasks), Dones, waits on any request handed out, and time
+    // passing, on two windows, against a model: a re-run only skips the panel for the same
+    // task's Done that nobody heard in the last 10 minutes, a panel waiting for him is
+    // never doubled, and a wait hears "done" exactly when its own request was done.
+    func testEachDoneIsHeardByItsOwnRequestOnly() {
         let op = G.oneOf([
-            G.int(0...1).map(Op.ask), G.int(0...1).map(Op.done), G.int(0...1).map(Op.wait),
-            G.element([1.0, 300, 599, 601, 3600]).map(Op.later),
+            zip(G.int(0...1), G.element(["sign in", "pick an account"])).map(Op.ask), G.int(0...1).map(Op.done),
+            zip(G.int(0...1), G.int(0...20)).map(Op.wait), G.element([1.0, 300, 599, 601, 3600]).map(Op.later),
         ])
-        forAll(G.array(op, max: 14)) { ops in
+        forAll(G.array(op, max: 16)) { ops in
             var ledger = HandoffLedger<Int>()
             var now = Date(timeIntervalSinceReferenceDate: 0)
-            // The model: per window, nothing, waiting, or done at a time and heard or not.
-            var state: [Int: (doneAt: Date?, heard: Bool)] = [:]
+            struct Model { var id: Int; var message: String; var doneAt: Date?; var heard: Bool }
+            var state: [Int: Model] = [:]
+            var issued: [(w: Int, id: Int)] = []
+            var doneIDs = Set<Int>()
             for o in ops {
                 switch o {
                 case .later(let s): now += s
                 case .done(let w):
                     ledger.done(w, now: now)
-                    if let s = state[w], s.doneAt == nil { state[w] = (now, false) }
-                case .wait(let w):
-                    let got = ledger.finished(w)
-                    let expect = state[w].map { $0.doneAt != nil } ?? true
-                    if got != expect { return "wait on \(w) said \(got)" }
-                    if got, state[w] != nil { state[w]!.heard = true }
-                case .ask(let w):
-                    let step = ledger.ask(w, now: now)
+                    if let m = state[w], m.doneAt == nil { state[w]!.doneAt = now; doneIDs.insert(m.id) }
+                case .wait(_, let k):
+                    guard !issued.isEmpty else { continue }
+                    let (w, id) = issued[k % issued.count]
+                    let got = ledger.finished(w, id: id)
+                    if got != doneIDs.contains(id) { return "wait on request \(id) said \(got)" }
+                    if got, state[w]?.id == id { state[w]!.heard = true }
+                case .ask(let w, let message):
+                    let (step, id) = ledger.ask(w, message: message, now: now)
                     let expect: HandoffLedger<Int>.Step
-                    if let s = state[w], s.doneAt == nil {
+                    if let m = state[w], m.doneAt == nil {
                         expect = .alreadyUp
-                    } else if let s = state[w], let at = s.doneAt, !s.heard, now.timeIntervalSince(at) < 600 {
+                        if id != m.id { return "alreadyUp with another request" }
+                    } else if let m = state[w], let at = m.doneAt, !m.heard, m.message == message, now.timeIntervalSince(at) < 600 {
                         expect = .alreadyDone
                         state[w]!.heard = true
                     } else {
                         expect = .show
-                        state[w] = (nil, false)
+                        if issued.contains(where: { $0.id == id }) { return "request id \(id) reused" }
+                        state[w] = Model(id: id, message: message, doneAt: nil, heard: false)
                     }
                     if step != expect { return "ask on \(w) gave \(step), expected \(expect)" }
+                    issued.append((w, id))
                 }
             }
             return nil
@@ -284,13 +290,29 @@ final class HandoffLedgerProperties: XCTestCase {
     }
 
     // The bug: Done clicked while the agent wasn't waiting, then the same handoff again.
+    // Another task in the window still gets its own panel.
     func testARerunAfterDoneIsDoneWithoutASecondPanel() {
         var l = HandoffLedger<Int>()
         let t = Date(timeIntervalSinceReferenceDate: 0)
-        XCTAssertEqual(l.ask(3, now: t), .show)
+        XCTAssertEqual(l.ask(3, message: "sign in", now: t).step, .show)
         l.done(3, now: t + 310)
-        XCTAssertEqual(l.ask(3, now: t + 320), .alreadyDone)
-        XCTAssertEqual(l.ask(3, now: t + 330), .show)
+        XCTAssertEqual(l.ask(3, message: "pick an account", now: t + 315).step, .show)
+        l.done(3, now: t + 316)
+        XCTAssertEqual(l.ask(3, message: "pick an account", now: t + 320).step, .alreadyDone)
+        XCTAssertEqual(l.ask(3, message: "pick an account", now: t + 330).step, .show)
+    }
+
+    // Two agents waiting on one panel: a new handoff right after the Done doesn't make the
+    // slower one miss it.
+    func testAWaiterThatMissesTheDoneStillHearsIt() {
+        var l = HandoffLedger<Int>()
+        let t = Date(timeIntervalSinceReferenceDate: 0)
+        let first = l.ask(3, message: "sign in", now: t).id
+        l.done(3, now: t + 1)
+        XCTAssertTrue(l.finished(3, id: first))
+        let second = l.ask(3, message: "approve", now: t + 1.1).id
+        XCTAssertTrue(l.finished(3, id: first))
+        XCTAssertFalse(l.finished(3, id: second))
     }
 }
 
@@ -309,7 +331,8 @@ final class WheelProperties: XCTestCase {
         let h = G.oneOf([G.double(0...5000), G.element([CGFloat.nan, .infinity, -.infinity, 1e300, -50])])
         forAll(zip(h, G.bool)) { points, up in
             let n = Wheel.lines(points, perLine: 9, up: up)
-            return up ? n >= 0 : n <= 0
+            let size = points.isFinite ? Int32(min(max((points / 9).rounded(), 0), 10_000)) : 0
+            return n == (up ? size : -size)
         }
     }
 }

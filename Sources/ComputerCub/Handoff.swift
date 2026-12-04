@@ -16,14 +16,14 @@ final class Handoffs: NSObject {
     // Main thread only.
     private var panels: [CGWindowID: NSPanel] = [:]
 
-    // Main thread only. What it did: see HandoffLedger.
-    func show(window id: CGWindowID, message: String, near frame: CGRect?) -> HandoffLedger<CGWindowID>.Step {
+    // Main thread only. What it did, and the request to wait on: see HandoffLedger.
+    func show(window id: CGWindowID, message: String, near frame: CGRect?) -> (step: HandoffLedger<CGWindowID>.Step, request: Int) {
         lock.lock()
-        let step = ledger.ask(id, now: Date())
+        let (step, request) = ledger.ask(id, message: message, now: Date())
         lock.unlock()
         guard step == .show else {
             if step == .alreadyUp { panels[id]?.orderFrontRegardless() }
-            return step
+            return (step, request)
         }
 
         let title = NSTextField(labelWithString: "Over to you, \(userName)")
@@ -65,7 +65,7 @@ final class Handoffs: NSObject {
 
         panels[id]?.close()
         panels[id] = panel
-        return step
+        return (step, request)
     }
 
     @objc private func done(_ sender: NSButton) {
@@ -76,16 +76,18 @@ final class Handoffs: NSObject {
         panels.removeValue(forKey: id)?.close()
     }
 
-    // Any thread but main. True once Mike clicks Done.
-    func wait(window id: CGWindowID, timeout: TimeInterval) -> Bool {
+    // Any thread but main. True once Mike clicks Done on that request.
+    func wait(window id: CGWindowID, request: Int, timeout: TimeInterval) -> Bool {
         let end = Date().addingTimeInterval(timeout)
-        while Date() < end {
+        while true {
             lock.lock()
-            let finished = ledger.finished(id)
+            let finished = ledger.finished(id, id: request)
             lock.unlock()
             if finished { return true }
-            usleep(250_000)
+            // Checked once more after the last sleep, so a Done during it counts.
+            let left = end.timeIntervalSinceNow
+            if left <= 0 { return false }
+            usleep(useconds_t(min(left, 0.25) * 1_000_000))
         }
-        return false
     }
 }

@@ -31,6 +31,19 @@ private func argv(_ parts: [Part]) -> [String] {
     }
 }
 
+// The tester's own generator: G.int gives every value in its range (a zigzag that fell
+// back for values off one side once made G.int(0...3) give 0, 1, 1, 3, never 2).
+final class GeneratorProperties: XCTestCase {
+    func testIntCoversItsRangeExactlyOnce() {
+        for r in [0...3, -3...5, -5...0, -2...2, 4...9, -7...(-3), 0...0] {
+            let size = r.upperBound - r.lowerBound + 1
+            let got = (0..<size).map { v -> Int in var t = Tape(replay: [UInt64(v)]); return G.int(r).run(&t) }
+            XCTAssertEqual(got.sorted(), Array(r), "\(r)")
+            if r.contains(0) { XCTAssertEqual(got.first, 0, "\(r) shrinks to 0") }
+        }
+    }
+}
+
 final class CommandArgumentProperties: XCTestCase {
     func testWrittenArgumentsParseBackToWhatWasMeant() {
         let gen = zip(G.array(part, max: 7), G.optional(G.array(anyText, max: 4)))

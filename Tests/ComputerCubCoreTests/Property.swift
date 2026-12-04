@@ -55,16 +55,16 @@ enum G {
         return Int(bitPattern: UInt(r >> 1)) ^ -Int(r & 1)
     }
 
-    // Shrinks toward 0 when the range has it, otherwise toward the low end.
+    // Every value in the range, shrinking toward 0 when the range has it (0, 1, -1, 2,
+    // -2 and so on, then the longer side's rest), otherwise toward the low end.
     static func int(_ r: ClosedRange<Int>) -> Gen<Int> {
         Gen { t in
             let size = UInt64(r.upperBound - r.lowerBound) &+ 1
-            let v = t.draw(size)
-            if r.contains(0) {
-                let z = Int(v >> 1) ^ -Int(v & 1)
-                if r.contains(z) { return z }
-            }
-            return r.lowerBound + Int(v)
+            let v = Int(t.draw(size))
+            guard r.contains(0) else { return r.lowerBound + v }
+            let neg = -r.lowerBound, pos = r.upperBound, both = min(neg, pos)
+            if v <= 2 * both { return v % 2 == 1 ? (v + 1) / 2 : -(v / 2) }
+            return pos > neg ? both + (v - 2 * both) : -(both + (v - 2 * both))
         }
     }
 

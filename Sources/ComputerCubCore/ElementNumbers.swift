@@ -12,8 +12,9 @@ public struct ElementNumbers {
     private var next: Int
 
     public init(saved: Int? = nil) {
-        // Capped so a damaged refs file can't make counting up overflow and trap.
-        let start = min(max(1, saved ?? 1), 1 << 53)
+        // Capped so a damaged refs file can't make counting up overflow and trap. Only a
+        // damaged file says more: 4.6e18 refs would take far longer than any Mac lasts.
+        let start = min(max(1, saved ?? 1), Int.max / 2)
         next = start
         first = start
         reserved = start

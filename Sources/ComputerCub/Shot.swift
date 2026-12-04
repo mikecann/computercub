@@ -42,7 +42,7 @@ enum Shot {
         let done = DispatchSemaphore(value: 0)
         let id = win.id
         let shrink = crop == nil
-        let maxSide = Swift.max(200, maxSide)  // as the phone's: 0 or less made an empty capture
+        let maxSide = maxSide > 0 ? maxSide : 1600  // 0 or less made an empty capture
         let extra = Set(overlays.map(\.id))
         // Where the picture's top-left is on screen, for cropping to an element.
         var origin = win.el.frame?.origin ?? .zero
@@ -74,8 +74,8 @@ enum Shot {
                 if shrink, long > CGFloat(maxSide) {
                     size = CGSize(width: size.width * CGFloat(maxSide) / long, height: size.height * CGFloat(maxSide) / long)
                 }
-                cfg.width = Int(size.width)
-                cfg.height = Int(size.height)
+                cfg.width = Swift.max(1, Int(size.width))
+                cfg.height = Swift.max(1, Int(size.height))
                 cfg.showsCursor = false
                 cfg.ignoreShadowsSingleWindow = true
                 box.image = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: cfg)

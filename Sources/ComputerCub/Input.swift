@@ -339,13 +339,15 @@ enum Input {
     static var presence = Presence()
 
     // Seconds since the last key or mouse input, the HIDIdleTime `ioreg -c IOHIDSystem` shows.
+    // Unreadable counts as input just now: "away" is what lets a borrow take his pointer,
+    // so not knowing mustn't say that.
     static func idleSeconds() -> Double {
         let service = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("IOHIDSystem"))
-        guard service != 0 else { return .infinity }
+        guard service != 0 else { return 0 }
         defer { IOObjectRelease(service) }
         let ns = IORegistryEntryCreateCFProperty(service, "HIDIdleTime" as CFString, kCFAllocatorDefault, 0)?
             .takeRetainedValue() as? NSNumber
-        return ns.map { $0.doubleValue / 1e9 } ?? .infinity
+        return ns.map { $0.doubleValue / 1e9 } ?? 0
     }
 
     // Whether an ordinary or floating window above this one overlaps it (layers under the

@@ -8,31 +8,37 @@ public struct HandoffLedger<Window: Hashable> {
     public enum Step: Equatable {
         case show  // a new panel
         case alreadyUp  // one's waiting for him; bring it forward
-        case alreadyDone  // he's done it and no agent has heard yet
+        case alreadyDone  // he's done this very one and no agent has heard yet
     }
 
     // A Done no agent heard about only counts for a re-run this soon after it.
     public static var keepsDone: TimeInterval { 600 }
 
     private struct Entry {
+        let id: Int
+        let message: String
         var doneAt: Date?
         var heard = false
     }
     private var entries: [Window: Entry] = [:]
+    private var nextID = 1
 
     public init() {}
 
-    public mutating func ask(_ w: Window, now: Date) -> Step {
+    // An agent asks Mike to do `message` in a window. The id is what to wait on.
+    public mutating func ask(_ w: Window, message: String, now: Date) -> (step: Step, id: Int) {
         if let e = entries[w] {
-            guard let at = e.doneAt else { return .alreadyUp }
+            guard let at = e.doneAt else { return (.alreadyUp, e.id) }
             let ago = now.timeIntervalSince(at)
-            if !e.heard, ago >= 0, ago < Self.keepsDone {
+            // Only the same request: another task in that window still needs its own panel.
+            if !e.heard, e.message == message, ago >= 0, ago < Self.keepsDone {
                 entries[w]?.heard = true
-                return .alreadyDone
+                return (.alreadyDone, e.id)
             }
         }
-        entries[w] = Entry()
-        return .show
+        defer { nextID += 1 }
+        entries[w] = Entry(id: nextID, message: message)
+        return (.show, nextID)
     }
 
     // Mike clicked Done.
@@ -41,10 +47,11 @@ public struct HandoffLedger<Window: Hashable> {
         entries[w]?.doneAt = now
     }
 
-    // For an agent waiting: true once he's done (or there's nothing to wait for), and
-    // then it's been heard.
-    public mutating func finished(_ w: Window) -> Bool {
-        guard let e = entries[w] else { return true }
+    // For an agent waiting on request `id`: true once he's done it, and then it's been
+    // heard. A request that a newer one has replaced was done (only a Done lets a new
+    // panel in), so a waiter that missed that Done by a poll still hears it.
+    public mutating func finished(_ w: Window, id: Int) -> Bool {
+        guard let e = entries[w], e.id == id else { return true }
         guard e.doneAt != nil else { return false }
         entries[w]?.heard = true
         return true

@@ -120,7 +120,10 @@ enum Client {
             return nil
         }
         // Nothing to stop: starting the app just to quit it flashed it up, setup window and all.
-        if fd < 0, args.first == "quit" { return Reply(ok: true, out: "ComputerCub isn't running.") }
+        // Only when nothing's there to answer, not when this process couldn't make a socket.
+        if fd < 0, args.first == "quit", [ENOENT, ECONNREFUSED].contains(lastConnectError) {
+            return Reply(ok: true, out: "ComputerCub isn't running.")
+        }
         if fd < 0, let app {
             // `open` starts it through LaunchServices, so it's its own responsible process.
             let p = Process()
@@ -176,11 +179,19 @@ enum Client {
         return r.ok ? 0 : 1
     }
 
+    // Why the last connect failed (errno).
+    private static var lastConnectError: Int32 = 0
+
     // Also Service.listen's check for a live service.
     fileprivate static func connect() -> Int32 {
+        lastConnectError = 0
         let fd = socket(AF_UNIX, SOCK_STREAM, 0)
-        guard fd >= 0 else { return -1 }
+        guard fd >= 0 else {
+            lastConnectError = errno
+            return -1
+        }
         guard var addr = sockaddr_un(path: Paths.socket) else {
+            lastConnectError = ENAMETOOLONG
             close(fd)
             return -1
         }
@@ -188,6 +199,7 @@ enum Client {
             $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { Darwin.connect(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size)) }
         }
         if r != 0 {
+            lastConnectError = errno
             close(fd)
             return -1
         }
@@ -221,6 +233,8 @@ enum Wire {
         }
     }
 
+    // One whole line, or nil: without its newline (EOF or the read timeout) a request or
+    // reply may be cut short, and a cut one mustn't run or be believed.
     static func readLine(_ fd: Int32) -> Data? {
         var data = Data()
         var buf = [UInt8](repeating: 0, count: 65536)
@@ -234,7 +248,7 @@ enum Wire {
             }
             data.append(contentsOf: buf[0..<n])
         }
-        return data.isEmpty ? nil : data
+        return nil
     }
 }
 

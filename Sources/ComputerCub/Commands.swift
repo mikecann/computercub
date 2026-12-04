@@ -1435,11 +1435,12 @@ final class Commands {
         }
         let frame = win.el.frame
         // Run again after he clicked Done, it's done: no second panel to click.
-        if DispatchQueue.main.sync(execute: { Handoffs.shared.show(window: win.id, message: message, near: frame) }) != .alreadyDone {
+        let shown = DispatchQueue.main.sync { Handoffs.shared.show(window: win.id, message: message, near: frame) }
+        if shown.step != .alreadyDone {
             guard let wait else {
                 return "Over to \(userName) in \(label): \(message)\nThe panel stays up until they click Done. `--wait 300` waits for that."
             }
-            guard Handoffs.shared.wait(window: win.id, timeout: wait) else {
+            guard Handoffs.shared.wait(window: win.id, request: shown.request, timeout: wait) else {
                 return "Still with \(userName) after \(Int(wait)) s. Run the same command to keep waiting."
             }
         }

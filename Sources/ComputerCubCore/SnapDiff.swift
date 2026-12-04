@@ -8,24 +8,31 @@ public enum SnapDiff {
         let whole = after.joined(separator: "\n")
         guard let before else { return (true, whole) }
         if before == after { return (false, "(no change)") }
-        let added = extra(after, over: before), removed = extra(before, over: after)
-        // Same lines, new order (a list sorted by date): only the full list says so.
-        if added.isEmpty && removed.isEmpty { return (true, whole) }
+        let (added, keptAfter) = split(after, over: before), (removed, keptBefore) = split(before, over: after)
+        // Lines that stayed but moved (a list sorted by date) are something +/- lines can't
+        // say, so only the full list does.
+        if keptBefore != keptAfter { return (true, whole) }
         let text = (removed.map { "- \($0)" } + added.map { "+ \($0)" }).joined(separator: "\n")
         // A navigation changes nearly everything; then the plain list is shorter.
         if text.count >= whole.count { return (true, whole) }
         return (false, "\(text)\n(\(after.count - added.count) unchanged)")
     }
 
-    // The lines of `xs` that `ys` doesn't have as many of, in order; the later copies.
-    static func extra(_ xs: [String], over ys: [String]) -> [String] {
+    // The lines of `xs` that `ys` doesn't have as many of (the later copies), and the rest,
+    // each in order.
+    static func split(_ xs: [String], over ys: [String]) -> (extra: [String], kept: [String]) {
         var left: [String: Int] = [:]
         for y in ys { left[y, default: 0] += 1 }
-        return xs.filter { x in
-            guard let n = left[x], n > 0 else { return true }
-            left[x] = n - 1
-            return false
+        var extra: [String] = [], kept: [String] = []
+        for x in xs {
+            if let n = left[x], n > 0 {
+                left[x] = n - 1
+                kept.append(x)
+            } else {
+                extra.append(x)
+            }
         }
+        return (extra, kept)
     }
 }
 
@@ -33,19 +40,23 @@ public enum SnapDiff {
 // the agent session that saw it, taken the same way: until 4 Dec 2026 there was one per
 // window, so a second agent's first snap came back "(no change)" with none of the refs,
 // and a click after `snap --all` listed every row past the first 40 as removed.
+// The last few (session, --all) looks per window are kept, so two agents taking turns, or
+// a `snap --all` between plain ones, still get diffs.
 public struct LastLooks<Window: Hashable, Session: Equatable> {
     private struct Look { let lines: [String]; let session: Session?; let all: Bool }
-    private var looks: [Window: Look] = [:]
+    private var looks: [Window: [Look]] = [:]
+    public static var perWindow: Int { 4 }
 
     public init() {}
 
     public func lines(_ window: Window, session: Session?, all: Bool = false) -> [String]? {
-        guard let l = looks[window], l.session == session, l.all == all else { return nil }
-        return l.lines
+        looks[window]?.last { $0.session == session && $0.all == all }?.lines
     }
 
     public mutating func saw(_ lines: [String], in window: Window, session: Session?, all: Bool = false) {
-        looks[window] = Look(lines: lines, session: session, all: all)
+        var kept = (looks[window] ?? []).filter { $0.session != session || $0.all != all }
+        kept.append(Look(lines: lines, session: session, all: all))
+        looks[window] = Array(kept.suffix(Self.perWindow))
     }
 
 }

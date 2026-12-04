@@ -21,6 +21,19 @@ private let looks = G.oneOf([zip(lines, lines), zip(lines, G.array(zip(G.int(0..
     return (before, after)
 }])
 
+private func lcs(_ a: [String], _ b: [String]) -> Int {
+    var row = [Int](repeating: 0, count: b.count + 1)
+    for x in a {
+        var prev = 0
+        for (j, y) in b.enumerated() {
+            let up = row[j + 1]
+            row[j + 1] = x == y ? prev + 1 : max(row[j + 1], row[j])
+            prev = up
+        }
+    }
+    return row[b.count]
+}
+
 private func counts(_ xs: [String]) -> [String: Int] { xs.reduce(into: [:]) { $0[$1, default: 0] += 1 } }
 
 final class SnapDiffProperties: XCTestCase {
@@ -50,6 +63,9 @@ final class SnapDiffProperties: XCTestCase {
             if have.filter({ $0.value != 0 }) != counts(after) { return "applying it doesn't give the new look" }
             if have.values.contains(where: { $0 < 0 }) { return "removed a line that wasn't there" }
             if tail != "(\(after.count - added) unchanged)" { return "wrong count \(tail)" }
+            // The lines it calls unchanged kept their order: as many as the longest common
+            // run of lines (worked out on its own here) leaves.
+            if lcs(before, after) != after.count - added { return "unchanged lines moved but a diff was given" }
             // Only worth it when it's shorter than the list.
             return body.joined(separator: "\n").count < after.joined(separator: "\n").count ? nil : "diff longer than the list"
         }
@@ -68,25 +84,41 @@ final class SnapDiffProperties: XCTestCase {
         XCTAssertEqual(SnapDiff.diff(before, before + ["e1 button \"OK\""]).text.split(separator: "\n").first, "+ e1 button \"OK\"")
         let sorted = ["[dialog]", "e1 button \"OK\"", "e4 row \"c\"", "e3 row \"b\"", "e2 row \"a\""]
         XCTAssertEqual(SnapDiff.diff(before, sorted).full, true)
+        // And a sort with a new row too, which +/- alone would hide.
+        XCTAssertEqual(SnapDiff.diff(["Alpha", "Beta", "Gamma"], ["Beta", "Alpha", "Gamma", "New"]).full, true)
     }
 }
 
 final class LastLooksProperties: XCTestCase {
-    // A look is only ever the baseline for the same window, session and --all, and it's
-    // the latest such one; any other look is no baseline at all.
+    // A look is only ever the baseline for the same window, session and --all: the latest
+    // such one, while it's among the window's last few kinds of look; never anyone else's.
     func testALookOnlyCountsForWhoSawItAndHow() {
         let op = zip(G.int(0...2), G.optional(G.int(0...2)), G.bool, lines)
-        forAll(zip(G.array(op, max: 10), G.int(0...2), G.optional(G.int(0...2)), G.bool)) { ops, w, s, all in
+        forAll(zip(G.array(op, max: 14), G.int(0...2), G.optional(G.int(0...2)), G.bool)) { ops, w, s, all in
             var looks = LastLooks<Int, Int>()
-            var last: (lines: [String], session: Int?, all: Bool)?
+            // The model: each window's looks, latest last, one per (session, all).
+            var model: [Int: [(session: Int?, all: Bool, lines: [String])]] = [:]
             for (win, session, a, l) in ops {
                 looks.saw(l, in: win, session: session, all: a)
-                if win == w { last = (l, session, a) }
+                var kept = (model[win] ?? []).filter { $0.session != session || $0.all != a }
+                kept.append((session, a, l))
+                model[win] = Array(kept.suffix(LastLooks<Int, Int>.perWindow))
             }
-            let got = looks.lines(w, session: s, all: all)
-            guard let last, last.session == s, last.all == all else { return got == nil ? nil : "a baseline from someone else" }
-            return got == last.lines ? nil : "not the latest look"
+            let expect = model[w]?.last { $0.session == s && $0.all == all }?.lines
+            return looks.lines(w, session: s, all: all) == expect ? nil : "not the latest look of that kind"
         }
+    }
+
+    // Taking turns: A, B, A again, and plain, --all, plain, all still get their own diffs.
+    func testTurnsKeepEachLook() {
+        var looks = LastLooks<Int, Int>()
+        looks.saw(["a"], in: 1, session: 1)
+        looks.saw(["b"], in: 1, session: 2)
+        looks.saw(["all"], in: 1, session: 1, all: true)
+        XCTAssertEqual(looks.lines(1, session: 1), ["a"])
+        XCTAssertEqual(looks.lines(1, session: 2), ["b"])
+        XCTAssertEqual(looks.lines(1, session: 1, all: true), ["all"])
+        XCTAssertNil(looks.lines(1, session: 3))
     }
 }
 
