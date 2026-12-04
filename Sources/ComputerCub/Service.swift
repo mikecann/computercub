@@ -43,6 +43,19 @@ enum Service {
         // unreachable, so every client failed to start another. A restart can race the old
         // copy on its way out (Client.restart waits for it to go; Setup's Restart only sleeps
         // a second), so it gets half a second.
+        // Probing and taking aren't one step, so two starting at once could both find no
+        // one answering, and the later one unlink the earlier one's socket. A lock held
+        // for the service's life makes them take turns; a copy on its way out (a restart)
+        // gets a couple of seconds to let go.
+        let lock = open(Paths.socket + ".lock", O_RDWR | O_CREAT | O_CLOEXEC, 0o600)
+        var held = false
+        for _ in 0..<20 where lock >= 0 {
+            if flock(lock, LOCK_EX | LOCK_NB) == 0 { held = true; break }
+            usleep(100_000)
+        }
+        guard held else {
+            throw CubError("Another ComputerCub is already serving \(Paths.socket), so this one isn't taking it over. Give this one its own folder with COMPUTERCUB_HOME (see AGENTS.md), or stop that one first.")
+        }
         let free = SocketClaim.mayTake(answers: {
             let fd = Client.connect()
             if fd >= 0 { close(fd) }
@@ -88,8 +101,22 @@ enum Service {
         guard let line = Wire.readLine(c),
               let req = try? JSONSerialization.jsonObject(with: line) as? [String: Any],
               let args = req["args"] as? [String] else { return }
+        Thread.current.threadDictionary[callerKey] = c
         let reply = Commands.shared.run(args, agent: req["agent"] as? String, session: (req["session"] as? NSNumber)?.int32Value)
         Wire.send(c, ["ok": reply.ok, "out": reply.out, "restart": reply.restart])
+    }
+
+    private static let callerKey = "computercub.caller"
+
+    // Whether the client this thread is answering has hung up (its command runner gave up
+    // on a long wait, say). A client sends nothing after its request, so anything to read
+    // now is the end of the connection. False outside a socket request.
+    static func callerGone() -> Bool {
+        guard let c = Thread.current.threadDictionary[callerKey] as? Int32 else { return false }
+        var p = pollfd(fd: c, events: Int16(POLLIN), revents: 0)
+        guard poll(&p, 1, 0) > 0 else { return false }
+        var b: UInt8 = 0
+        return recv(c, &b, 1, MSG_PEEK | MSG_DONTWAIT) <= 0 || p.revents & Int16(POLLHUP) != 0
     }
 }
 
@@ -146,7 +173,7 @@ enum Client {
         var req: [String: Any] = ["args": args]
         if let me = Agent.caller() { req["agent"] = me.name; req["session"] = Int(me.pid) }
         Wire.send(fd, req)
-        guard let line = Wire.readLine(fd),
+        guard let line = Wire.readLine(fd, seconds: nil),
               let reply = try? JSONSerialization.jsonObject(with: line) as? [String: Any] else {
             // Almost always the app being stopped mid-command, by a reinstall or `computercub quit`.
             let message = Paths.isDev
@@ -239,11 +266,15 @@ enum Wire {
     }
 
     // One whole line, or nil: without its newline (EOF or the read timeout) a request or
-    // reply may be cut short, and a cut one mustn't run or be believed.
-    static func readLine(_ fd: Int32) -> Data? {
+    // reply may be cut short, and a cut one mustn't run or be believed. Nor one that runs
+    // past `most` bytes or `seconds`: the read timeout is per read, so a line trickling in
+    // could otherwise hold a thread and grow for good. A client's `seconds` is nil: it
+    // waits as long as the command takes (a handoff's --wait).
+    static func readLine(_ fd: Int32, most: Int = 16 << 20, seconds: TimeInterval? = 120) -> Data? {
         var data = Data()
         var buf = [UInt8](repeating: 0, count: 65536)
-        while true {
+        let end = seconds.map { Date().addingTimeInterval($0) } ?? .distantFuture
+        while data.count <= most, Date() < end {
             let n = read(fd, &buf, buf.count)
             if n < 0 && errno == EINTR { continue }
             if n <= 0 { break }

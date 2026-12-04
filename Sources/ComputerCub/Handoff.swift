@@ -11,17 +11,32 @@ final class Handoffs: NSObject {
     static let shared = Handoffs()
 
     // Behind the lock.
-    private var ledger = HandoffLedger<CGWindowID>()
+    private var ledger = HandoffLedger<CGWindowID, pid_t?>()
     private let lock = NSLock()
     // Main thread only. Each window's panel, and the request it's for.
     private var panels: [CGWindowID: (request: Int, panel: NSPanel)] = [:]
 
     // Any thread. What a handoff should do, and the request to wait on: see HandoffLedger.
-    func ask(window id: CGWindowID, message: String) -> (step: HandoffLedger<CGWindowID>.Step, request: Int) {
+    func ask(window id: CGWindowID, session: pid_t?, message: String) -> (step: HandoffLedger<CGWindowID, pid_t?>.Step, request: Int) {
         lock.lock()
         defer { lock.unlock() }
-        let (step, request) = ledger.ask(id, message: message, now: Date())
+        let (step, request) = ledger.ask(id, session: session, message: message, now: Date())
         return (step, request)
+    }
+
+    // Any thread. Whether this session's `message` was done (in a window that may since
+    // have closed) and it hasn't heard; now it has.
+    func claimDone(session: pid_t?, message: String) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return ledger.claim(session: session, message: message, now: Date()) != nil
+    }
+
+    // Any thread. Whether request `request` is still waiting for him.
+    func pending(window id: CGWindowID, request: Int) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return ledger.pending(id, id: request)
     }
 
     // Main thread only. The panel for a request ask said to show, or the one already up.
@@ -90,10 +105,13 @@ final class Handoffs: NSObject {
         panels.removeValue(forKey: id)?.panel.close()
     }
 
-    // Any thread but main. True once Mike clicks Done on that request.
-    func wait(window id: CGWindowID, request: Int, timeout: TimeInterval) -> Bool {
+    // Any thread but main. True once Mike clicks Done on that request. False at the
+    // timeout, or once the agent asking has gone (`gone`): it can't hear the Done then,
+    // so it's left for its retry rather than marked heard.
+    func wait(window id: CGWindowID, request: Int, timeout: TimeInterval, gone: () -> Bool) -> Bool {
         let end = Date().addingTimeInterval(timeout)
         while true {
+            if gone() { return false }
             lock.lock()
             let finished = ledger.finished(id, id: request)
             lock.unlock()

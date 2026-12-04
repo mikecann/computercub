@@ -201,6 +201,7 @@ private struct Taken {
     let picture: CGSize  // the whole capture, in pixels
     let crop: CGRect  // the pixels kept
     let map: ShotMap
+    let over: CGRect?  // a popover floating over the window, in window points
 
     var area: CGSize {
         CGSize(width: window.width + CGFloat(hang.left + hang.right), height: window.height + CGFloat(hang.top + hang.below))
@@ -221,7 +222,8 @@ private struct Taken {
         let spot = zip(G.double(0...1), G.double(0...1))
         return zip(zip(G.int(40...3000), G.int(40...3000)), zip(zip(side, side), zip(side, side)),
                    zip(G.oneOf([G.just(1600), G.int(16...3000)]), G.element([1, 2, 1.5] as [CGFloat]), G.bool),
-                   G.optional(zip(spot, spot))).map { win, hangs, shot, crop in
+                   zip(G.optional(zip(spot, spot)), G.optional(zip(spot, spot)))).map { win, hangs, shot, extra in
+            let (crop, popover) = extra
             let ((left, right), (top, below)) = hangs
             let (maxSide, display, menus) = shot
             let window = CGSize(width: win.0, height: win.1)
@@ -239,8 +241,12 @@ private struct Taken {
                 corner = CGPoint(x: corner.x + r.minX / s.width, y: corner.y + r.minY / s.height)
                 kept = r
             }
-            let map = ShotMap(origin: corner, scale: s, size: kept.size, windowSize: window)
-            return Taken(window: window, hang: (hang.0, hang.1, hang.2, hang.3), picture: picture, crop: kept, map: map)
+            // A popover over the window: only in a shot with its menus, like Shot.capture.
+            let over = menus ? popover.map { p, q in
+                CGRect(x: p.0 * window.width, y: p.1 * window.height, width: q.0 * window.width / 2, height: q.1 * window.height / 2)
+            } : nil
+            let map = ShotMap(origin: corner, scale: s, size: kept.size, windowSize: window, covered: over.map { [$0] } ?? [])
+            return Taken(window: window, hang: (hang.0, hang.1, hang.2, hang.3), picture: picture, crop: kept, map: map, over: over)
         }
     }()
 }
@@ -259,8 +265,12 @@ final class ShotPixelProperties: XCTestCase {
                 let (x0, x1) = t.across(i), (y0, y1) = t.down(j)
                 let x = Double(i) + frac.0 * 0.999, y = Double(j) + frac.1 * 0.999
                 let accepted = t.map.inWindow(x: x, y: y)
+                let pixel = CGRect(x: x0, y: y0, width: x1 - x0, height: y1 - y0)
+                let popover = t.over.map { $0.intersection(pixel) }
                 let menu = x0 < -1e-4 || y0 < -1e-4 || x1 > t.window.width + 1e-4 || y1 > t.window.height + 1e-4
+                    || popover.map { !$0.isNull && $0.width > 1e-4 && $0.height > 1e-4 } == true
                 let window = x0 > -1e-9 && y0 > -1e-9 && x1 < t.window.width - 1e-9 + 1e-6 && y1 < t.window.height - 1e-9 + 1e-6
+                    && popover.map { $0.isNull || $0.width < 1e-8 || $0.height < 1e-8 } != false
                 if accepted && menu { return "pixel \(i),\(j) (\(x0)–\(x1), \(y0)–\(y1)) shows a menu but was taken for the window" }
                 if !accepted && window && !menu { return "pixel \(i),\(j) (\(x0)–\(x1), \(y0)–\(y1)) is all window but was refused" }
                 // And the click lands inside the window, in that pixel.
@@ -270,6 +280,12 @@ final class ShotPixelProperties: XCTestCase {
                     if c.x < x0 - 0.51 || c.x > x1 + 1e-6 || c.y < y0 - 0.51 || c.y > y1 + 1e-6 { return "pixel \(i),\(j) lands at \(c), not in \(x0)–\(x1), \(y0)–\(y1)" }
                 }
             } }
+            // A window a point smaller now: an accepted click still lands inside it.
+            if let i = xs.max(), let j = ys.max(), t.map.inWindow(x: Double(i), y: Double(j)) {
+                let now = CGSize(width: t.window.width - 1, height: t.window.height - 1)
+                let c = t.map.clamped(t.map.point(x: Double(i) + 0.99, y: Double(j) + 0.99), to: now)
+                if c.x >= now.width || c.y >= now.height || c.x < 0 || c.y < 0 { return "clamped \(c) outside the window now, \(now)" }
+            }
             // With no menus, every pixel is the window's, edges included.
             if t.hang == (0, 0, 0, 0), !(xs.allSatisfy { i in ys.allSatisfy { t.map.inWindow(x: Double(i), y: Double($0)) } }) {
                 return "a whole-window shot refused one of its own pixels"

@@ -241,56 +241,71 @@ final class LifecycleProperties: XCTestCase {
 }
 
 final class HandoffLedgerProperties: XCTestCase {
-    private enum Op { case ask(Int, String), done(Int, Int), wait(Int, Int), later(Double) }
+    private typealias Ledger = HandoffLedger<Int, Int>
+    private enum Op { case ask(Int, Int, String), done(Int, Int), wait(Int, Int), claim(Int, String), later(Double) }
 
-    // Any run of asks (two tasks), Dones, waits on any request handed out, and time
-    // passing, on two windows, against a model: a re-run only skips the panel for the same
-    // task's Done that nobody heard in the last 10 minutes, a panel waiting for him is
-    // never doubled, and a wait hears "done" exactly when its own request was done.
+    // Any run of asks (two agent sessions, two tasks), Dones, waits on any request handed
+    // out, claims after a window closed, and time passing, on two windows, against a
+    // model: a re-run only skips the panel for its own session's Done of the same task
+    // that it hasn't heard in the last 10 minutes, whatever was asked since; a panel
+    // waiting for him is never doubled; and a wait hears "done" exactly when its own
+    // request was done.
     func testEachDoneIsHeardByItsOwnRequestOnly() {
+        let message = G.element(["sign in", "pick an account"])
         let op = G.oneOf([
-            zip(G.int(0...1), G.element(["sign in", "pick an account"])).map(Op.ask), zip(G.int(0...1), G.int(0...20)).map(Op.done),
-            zip(G.int(0...1), G.int(0...20)).map(Op.wait), G.element([1.0, 300, 599, 601, 3600]).map(Op.later),
+            zip(G.int(0...1), G.int(0...1), message).map(Op.ask), zip(G.int(0...1), G.int(0...20)).map(Op.done),
+            zip(G.int(0...1), G.int(0...20)).map(Op.wait), zip(G.int(0...1), message).map(Op.claim),
+            G.element([1.0, 300, 599, 601, 3600]).map(Op.later),
         ])
-        forAll(G.array(op, max: 16)) { ops in
-            var ledger = HandoffLedger<Int>()
+        forAll(G.array(op, max: 20)) { ops in
+            var ledger = Ledger()
             var now = Date(timeIntervalSinceReferenceDate: 0)
-            struct Model { var id: Int; var message: String; var doneAt: Date?; var heard: Bool }
-            var state: [Int: Model] = [:]
-            var issued: [(w: Int, id: Int)] = []
-            var doneIDs = Set<Int>()
+            struct Request { let w: Int; let id: Int; let session: Int; let message: String }
+            struct Done { let r: Request; let at: Date; var heard: Bool }
+            var up: [Int: Request] = [:]
+            var dones: [Done] = []
+            var issued: [Request] = []
+            func claim(_ session: Int, _ message: String, in w: Int?) -> Int? {
+                guard let i = dones.indices.last(where: {
+                    let d = dones[$0]
+                    return !d.heard && d.r.session == session && d.r.message == message && (w == nil || d.r.w == w) && now.timeIntervalSince(d.at) < 600
+                }) else { return nil }
+                dones[i].heard = true
+                return dones[i].r.id
+            }
             for o in ops {
                 switch o {
                 case .later(let s): now += s
                 case .done(let w, let k):
                     // A Done from the window's current panel, or from a stale one.
                     let id = issued.isEmpty ? 0 : issued[k % issued.count].id
-                    if ledger.pending(w, id: id) != (state[w].map { $0.id == id && $0.doneAt == nil } ?? false) { return "pending wrong" }
+                    if ledger.pending(w, id: id) != (up[w]?.id == id) { return "pending wrong" }
                     ledger.done(w, id: id, now: now)
-                    if let m = state[w], m.id == id, m.doneAt == nil { state[w]!.doneAt = now; doneIDs.insert(m.id) }
+                    if let r = up[w], r.id == id { up[w] = nil; dones.append(Done(r: r, at: now, heard: false)) }
                 case .wait(_, let k):
                     guard !issued.isEmpty else { continue }
-                    let (w, id) = issued[k % issued.count]
-                    let got = ledger.finished(w, id: id)
-                    if got != doneIDs.contains(id) { return "wait on request \(id) said \(got)" }
-                    if got, state[w]?.id == id { state[w]!.heard = true }
-                case .ask(let w, let message):
-                    let (step, id) = ledger.ask(w, message: message, now: now)
-                    let expect: HandoffLedger<Int>.Step
-                    if let m = state[w], m.doneAt == nil {
-                        expect = m.message == message ? .alreadyUp : .busy(m.message)
-                        if id != m.id { return "pending, but another request" }
-                    } else if let m = state[w], let at = m.doneAt, !m.heard, m.message == message, now.timeIntervalSince(at) < 600 {
+                    let r = issued[k % issued.count]
+                    let got = ledger.finished(r.w, id: r.id)
+                    if got != (up[r.w]?.id != r.id) { return "wait on request \(r.id) said \(got)" }
+                    if got { for i in dones.indices where dones[i].r.id == r.id { dones[i].heard = true } }
+                case .claim(let session, let message):
+                    if (ledger.claim(session: session, message: message, now: now) != nil) != (claim(session, message, in: nil) != nil) { return "claim wrong" }
+                case .ask(let w, let session, let message):
+                    let (step, id) = ledger.ask(w, session: session, message: message, now: now)
+                    let expect: Ledger.Step
+                    if let done = claim(session, message, in: w) {
                         expect = .alreadyDone
-                        state[w]!.heard = true
+                        if id != done { return "done, but another request" }
+                    } else if let r = up[w] {
+                        expect = r.message == message ? .alreadyUp : .busy(r.message)
+                        if id != r.id { return "pending, but another request" }
                     } else {
                         expect = .show
                         if issued.contains(where: { $0.id == id }) { return "request id \(id) reused" }
-                        state[w] = Model(id: id, message: message, doneAt: nil, heard: false)
+                        up[w] = Request(w: w, id: id, session: session, message: message)
+                        issued.append(up[w]!)
                     }
                     if step != expect { return "ask on \(w) gave \(step), expected \(expect)" }
-                    if case .busy = step { continue }
-                    issued.append((w, id))
                 }
             }
             return nil
@@ -300,44 +315,61 @@ final class HandoffLedgerProperties: XCTestCase {
     // The bug: Done clicked while the agent wasn't waiting, then the same handoff again.
     // Another task in the window still gets its own panel.
     func testARerunAfterDoneIsDoneWithoutASecondPanel() {
-        var l = HandoffLedger<Int>()
+        var l = Ledger()
         let t = Date(timeIntervalSinceReferenceDate: 0)
-        let signIn = l.ask(3, message: "sign in", now: t)
+        let signIn = l.ask(3, session: 1, message: "sign in", now: t)
         XCTAssertEqual(signIn.step, .show)
         l.done(3, id: signIn.id, now: t + 310)
-        let pick = l.ask(3, message: "pick an account", now: t + 315)
+        let pick = l.ask(3, session: 1, message: "pick an account", now: t + 315)
         XCTAssertEqual(pick.step, .show)
         // The sign-in panel's Done, from a panel left over, finishes nothing now.
         l.done(3, id: signIn.id, now: t + 315.5)
         XCTAssertTrue(l.pending(3, id: pick.id))
         l.done(3, id: pick.id, now: t + 316)
-        XCTAssertEqual(l.ask(3, message: "pick an account", now: t + 320).step, .alreadyDone)
-        XCTAssertEqual(l.ask(3, message: "pick an account", now: t + 330).step, .show)
+        XCTAssertEqual(l.ask(3, session: 1, message: "pick an account", now: t + 320).step, .alreadyDone)
+        XCTAssertEqual(l.ask(3, session: 1, message: "pick an account", now: t + 330).step, .show)
     }
 
     // A different task while a panel's up is refused, not tied to that panel's Done.
     func testADifferentTaskWaitsItsTurn() {
-        var l = HandoffLedger<Int>()
+        var l = Ledger()
         let t = Date(timeIntervalSinceReferenceDate: 0)
-        let first = l.ask(3, message: "sign in", now: t).id
-        XCTAssertEqual(l.ask(3, message: "pick an account", now: t + 1).step, .busy("sign in"))
-        XCTAssertEqual(l.ask(3, message: "sign in", now: t + 2).step, .alreadyUp)
+        let first = l.ask(3, session: 1, message: "sign in", now: t).id
+        XCTAssertEqual(l.ask(3, session: 1, message: "pick an account", now: t + 1).step, .busy("sign in"))
+        XCTAssertEqual(l.ask(3, session: 1, message: "sign in", now: t + 2).step, .alreadyUp)
         l.done(3, id: first, now: t + 3)
         XCTAssertTrue(l.finished(3, id: first))
-        XCTAssertEqual(l.ask(3, message: "pick an account", now: t + 4).step, .show)
+        XCTAssertEqual(l.ask(3, session: 1, message: "pick an account", now: t + 4).step, .show)
     }
 
     // Two agents waiting on one panel: a new handoff right after the Done doesn't make the
     // slower one miss it.
     func testAWaiterThatMissesTheDoneStillHearsIt() {
-        var l = HandoffLedger<Int>()
+        var l = Ledger()
         let t = Date(timeIntervalSinceReferenceDate: 0)
-        let first = l.ask(3, message: "sign in", now: t).id
+        let first = l.ask(3, session: 1, message: "sign in", now: t).id
         l.done(3, id: first, now: t + 1)
         XCTAssertTrue(l.finished(3, id: first))
-        let second = l.ask(3, message: "approve", now: t + 1.1).id
+        let second = l.ask(3, session: 2, message: "approve", now: t + 1.1).id
         XCTAssertTrue(l.finished(3, id: first))
         XCTAssertFalse(l.finished(3, id: second))
+    }
+
+    // The review panel's cases (4 Dec 2026). A's wait ran out and Mike clicked Done; then
+    // B asked the same thing (its own panel, not A's Done), and C asked something else
+    // (which doesn't wipe A's Done). A's retry still hears it, even once the window's gone.
+    func testADoneIsKeptForTheAgentThatAsked() {
+        var l = Ledger()
+        let t = Date(timeIntervalSinceReferenceDate: 0)
+        let a = l.ask(3, session: 1, message: "sign in", now: t).id
+        l.done(3, id: a, now: t + 90)
+        XCTAssertEqual(l.ask(3, session: 2, message: "sign in", now: t + 91).step, .show)
+        XCTAssertEqual(l.ask(3, session: 3, message: "pick an account", now: t + 92).step, .busy("sign in"))
+        XCTAssertEqual(l.ask(3, session: 1, message: "sign in", now: t + 93).step, .alreadyDone)
+        let b = l.ask(4, session: 1, message: "approve", now: t + 94).id
+        l.done(4, id: b, now: t + 95)
+        XCTAssertNotNil(l.claim(session: 1, message: "approve", now: t + 96))
+        XCTAssertNil(l.claim(session: 1, message: "approve", now: t + 97))
     }
 }
 

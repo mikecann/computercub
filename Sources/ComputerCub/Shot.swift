@@ -105,12 +105,22 @@ enum Shot {
         let picture = CGSize(width: image.width, height: image.height)
         let s = ShotMap.scale(picture: picture, covering: covered.size)
         var corner = covered.isNull ? .zero : covered.origin
-        if let crop, s.width > 0, let r = ShotMap.crop(crop, origin: corner, scale: s, picture: picture), let c = image.cropping(to: r) {
+        if let crop {
+            // Not the whole window instead: that's not what was asked for, and may show
+            // things the agent had no business seeing.
+            guard s.width > 0, let r = ShotMap.crop(crop, origin: corner, scale: s, picture: picture), let c = image.cropping(to: r) else {
+                throw CubError("None of that element is in view to shoot. Scroll it into view, or shoot the whole window.")
+            }
             image = c
             corner = CGPoint(x: corner.x + r.minX / s.width, y: corner.y + r.minY / s.height)
         }
+        // What floats over the window in the picture (popovers and menus, above the
+        // window's own layer), which a click mustn't go through. Not same-layer windows:
+        // apps keep invisible helpers there.
+        let layer = (CGWindowListCopyWindowInfo([.optionIncludingWindow], win.id) as? [[String: Any]])?.first?[kCGWindowLayer as String] as? Int ?? 0
+        let floating = box.composited == nil ? [] : overlays.filter { $0.layer > layer }.map { $0.frame.offsetBy(dx: -frame.minX, dy: -frame.minY) }
         let map = s.width > 0 ? ShotMap(origin: CGPoint(x: corner.x - frame.minX, y: corner.y - frame.minY), scale: s,
-                                        size: CGSize(width: image.width, height: image.height), windowSize: frame.size) : nil
+                                        size: CGSize(width: image.width, height: image.height), windowSize: frame.size, covered: floating) : nil
 
         sweep()
         try FileManager.default.createDirectory(at: Paths.shots, withIntermediateDirectories: true)

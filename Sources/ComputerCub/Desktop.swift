@@ -55,7 +55,15 @@ final class Desktop {
     func lastLook(_ id: CGWindowID, all: Bool = false) -> [String]? { looks.lines(id, session: session, all: all) }
     func saw(_ lines: [String], in id: CGWindowID, all: Bool = false) { looks.saw(lines, in: id, session: session, all: all) }
     // How each window's last shot maps onto it, for clicks at a position in the picture.
-    var lastShots: [CGWindowID: ShotMap] = [:]
+    // Per agent session, like looks: another agent's element shot of the same window
+    // would put this one's clicks somewhere it never saw.
+    private var shots: [CGWindowID: [(session: pid_t?, map: ShotMap)]] = [:]
+    func lastShot(_ id: CGWindowID) -> ShotMap? { shots[id]?.last { $0.session == session }?.map }
+    func took(_ map: ShotMap?, in id: CGWindowID) {
+        var kept = shots[id, default: []].filter { $0.session != session }
+        if let map { kept.append((session, map)) }
+        shots[id] = Array(kept.suffix(4))
+    }
     // Who's running the current command, for the marker on the window it uses.
     var agent: String?
     // Which agent session that is (its process), and who last used each window.
@@ -87,8 +95,10 @@ final class Desktop {
               let refs = saved["refs"] as? [String: [Int]] else { return }
         nextWindow = saved["next"] as? Int ?? 1
         elementNumbers = ElementNumbers(saved: saved["reservedElements"] as? Int)
-        // Only windows that are still open, in the same app: window ids and pids start
-        // again after a reboot, and a saved w3 would otherwise name some other app's window.
+        // Only windows still open in the same app, and not from before a reboot: window
+        // ids and pids start again then, and a saved w3 could name another app's window
+        // that happened to get both numbers.
+        guard saved["boot"] as? Int == Self.boot else { return }
         var open: [Int: Int] = [:]
         for w in CGWindowListCopyWindowInfo([.optionAll], kCGNullWindowID) as? [[String: Any]] ?? [] {
             if let id = w[kCGWindowNumber as String] as? Int, let pid = w[kCGWindowOwnerPID as String] as? Int { open[id] = pid }
@@ -100,9 +110,15 @@ final class Desktop {
         }
     }
 
+    // When the Mac booted, in seconds.
+    private static let boot: Int = {
+        var tv = timeval(), size = MemoryLayout<timeval>.size
+        return sysctlbyname("kern.boottime", &tv, &size, nil, 0) == 0 ? Int(tv.tv_sec) : 0
+    }()
+
     private func saveRefs() {
         let refs = windowsByRef.mapValues { [Int($0.pid), Int($0.id)] }
-        let json: [String: Any] = ["next": nextWindow, "reservedElements": elementNumbers.reserved, "refs": refs]
+        let json: [String: Any] = ["next": nextWindow, "reservedElements": elementNumbers.reserved, "refs": refs, "boot": Self.boot]
         guard let data = try? JSONSerialization.data(withJSONObject: json) else { return }
         try? data.write(to: Self.refsFile, options: .atomic)
     }

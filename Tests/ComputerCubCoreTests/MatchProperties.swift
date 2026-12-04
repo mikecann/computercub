@@ -31,11 +31,22 @@ final class AppMatchProperties: XCTestCase {
             case .one(let i): return matches(q, apps[i]) ? nil : "\(apps[i].name) doesn't match"
             case .several(let hits):
                 if hits.count < 2 { return "several with \(hits.count)" }
-                if Set(hits.map { apps[$0].inDock }).count != 1 { return "mixed Dock and menu bar" }
-                return hits.allSatisfy { matches(q, apps[$0]) } ? nil : "a hit doesn't match"
+                // Exactly the matches in the Dock, or in the menu bar when nothing in the Dock matches.
+                let dock = apps.indices.filter { apps[$0].inDock && matches(q, apps[$0]) }
+                let tier = dock.isEmpty ? apps.indices.filter { !apps[$0].inDock && matches(q, apps[$0]) } : dock
+                return hits == tier ? nil : "hits \(hits), expected \(tier)"
             case .none: return apps.contains { matches(q, $0) } ? "missed a match" : nil
             }
         }
+    }
+
+    // The review's case: two Dock matches beat menu bar ones, even an exact menu bar name.
+    func testSeveralInTheDockBeatTheMenuBar() {
+        let apps = [AppCandidate(name: "Alpha Chrome", bundleID: nil, executable: nil, inDock: true),
+                    AppCandidate(name: "Beta Chrome", bundleID: nil, executable: nil, inDock: true),
+                    AppCandidate(name: "Chromium", bundleID: nil, executable: nil, inDock: false),
+                    AppCandidate(name: "Chromebar", bundleID: nil, executable: nil, inDock: false)]
+        XCTAssertEqual(AppMatch.pick("chrome", in: apps), .several([0, 1]))
     }
 
     // An exact match in the Dock always wins, and a Dock app beats a menu bar one.

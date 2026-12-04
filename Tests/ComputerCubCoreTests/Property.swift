@@ -59,9 +59,11 @@ enum G {
     // -2 and so on, then the longer side's rest), otherwise toward the low end.
     static func int(_ r: ClosedRange<Int>) -> Gen<Int> {
         Gen { t in
-            let size = UInt64(r.upperBound - r.lowerBound) &+ 1
-            let v = Int(t.draw(size))
-            guard r.contains(0) else { return r.lowerBound + v }
+            // In wrapping arithmetic, so even Int.min...Int.max (a size of 0: any draw) fits.
+            let size = UInt64(bitPattern: Int64(r.upperBound &- r.lowerBound)) &+ 1
+            let raw = t.draw(size)
+            guard r.contains(0), r.lowerBound > Int.min / 2, r.upperBound < Int.max / 2 else { return r.lowerBound &+ Int(bitPattern: UInt(raw)) }
+            let v = Int(raw)
             let neg = -r.lowerBound, pos = r.upperBound, both = min(neg, pos)
             if v <= 2 * both { return v % 2 == 1 ? (v + 1) / 2 : -(v / 2) }
             return pos > neg ? both + (v - 2 * both) : -(both + (v - 2 * both))
@@ -113,7 +115,8 @@ func zip<A, B, C, D>(_ a: Gen<A>, _ b: Gen<B>, _ c: Gen<C>, _ d: Gen<D>) -> Gen<
 }
 
 enum Property {
-    static var count: Int { ProcessInfo.processInfo.environment["CUB_PROP_COUNT"].flatMap(Int.init) ?? 300 }
+    // At least one: 0 would pass every property without trying any.
+    static var count: Int { max(1, ProcessInfo.processInfo.environment["CUB_PROP_COUNT"].flatMap(Int.init) ?? 300) }
 
     static func seed(for name: String) -> UInt64 {
         let env = ProcessInfo.processInfo.environment["CUB_PROP_SEED"]

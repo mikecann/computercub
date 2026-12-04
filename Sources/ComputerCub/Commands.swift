@@ -357,7 +357,6 @@ final class Commands {
 
     private func acting(_ win: Win, settle: Bool = true, _ body: () throws -> String) throws -> String {
         let before = Set(desk.windows(of: win.app).map(\.id))
-        if desk.lastLook(win.id) == nil { desk.saw(Snapshot.lines(win, desk), in: win.id) }
         let earlier = sheetElsewhere(win)
         let shared = desk.sharedWith(win)
         var out: [String]
@@ -498,7 +497,7 @@ final class Commands {
     // A position in the window's last shot, as a point in the window. Refuses rather than
     // guesses: a click somewhere other than where the agent looked can do real damage.
     private func shotPoint(_ win: Win, _ target: String, x: Double, y: Double) throws -> CGPoint {
-        guard let map = desk.lastShots[win.id] else {
+        guard let map = desk.lastShot(win.id) else {
             throw CubError("Positions come from the window's last shot, and there isn't one. Run `computercub shot \(target)` first.")
         }
         if (win.el.attr(kAXMinimizedAttribute) as? Bool) == true { throw CubError("That window is minimised.") }
@@ -509,7 +508,7 @@ final class Commands {
             throw CubError("\(fmt(x)),\(fmt(y)) is outside the last shot, which is \(Int(map.size.width))×\(Int(map.size.height)).")
         }
         guard map.inWindow(x: x, y: y) else { throw CubError("\(fmt(x)),\(fmt(y)) is over a menu or popover, not the window. Use `computercub snap \(target)` and click its ref.") }
-        return map.clamped(map.point(x: x, y: y))
+        return map.clamped(map.point(x: x, y: y), to: now.size)
     }
 
     private func fmt(_ v: Double) -> String { Numbers.format(v) }
@@ -1409,7 +1408,7 @@ final class Commands {
         // show a page it has since left, and a click aimed from it would land wrong.
         if Input.isGPUI(win.pid), Input.covered(win) { Input.redraw(win) }
         let taken = try Shot.capture(win, crop: el?.frame, maxSide: max, overlays: desk.overlays(of: win))
-        desk.lastShots[win.id] = taken.map
+        desk.took(taken.map, in: win.id)
         return [taken.line, shared].compactMap { $0 }.joined(separator: "\n")
     }
 
@@ -1422,13 +1421,19 @@ final class Commands {
         }
         guard !Thread.isMainThread else { throw CubError("handoff needs the ComputerCub app; run the installed `computercub`.") }
         if screenLocked { throw CubError(ScreenLock.refusal(user: userName)) }
-        let (win, label) = try work.sync { () throws -> (Win, String) in
+        let found = Result { try work.sync { () throws -> (Win, String) in
             desk.agent = agent
             desk.session = session
             let w = try desk.window(target)
             return (w, desk.header(w))
+        } }
+        // A retry after he clicked Done in a window that's since closed (signing in often
+        // closes it) still hears it.
+        guard case .success(let (win, label)) = found else {
+            if Handoffs.shared.claimDone(session: session, message: message) { return "\(userName)'s done; that window has closed." }
+            return try found.get().1
         }
-        let (step, request) = Handoffs.shared.ask(window: win.id, message: message)
+        let (step, request) = Handoffs.shared.ask(window: win.id, session: session, message: message)
         if case .busy(let other) = step {
             // Looking the window up put the "agent at work" mark back while he's in there.
             Marks.shared.hide(win.id)
@@ -1439,17 +1444,18 @@ final class Commands {
         if step != .alreadyDone {
             work.sync {
                 desk.session = session
-                // It's Mike's turn in there, so the "agent at work" mark comes off.
+                // It's Mike's turn in there, so the "agent at work" mark comes off. Not
+                // pulled forward if he clicked Done while this waited its turn: he may
+                // have moved on to another app.
                 Marks.shared.hide(win.id)
-                Input.bringForward(win)
-                if desk.lastLook(win.id) == nil { desk.saw(Snapshot.lines(win, desk), in: win.id) }
+                if Handoffs.shared.pending(window: win.id, request: request) { Input.bringForward(win) }
             }
             let frame = win.el.frame
             DispatchQueue.main.sync { Handoffs.shared.show(window: win.id, request: request, message: message, near: frame) }
             guard let wait else {
                 return "Over to \(userName) in \(label): \(message)\nThe panel stays up until they click Done. `--wait 300` waits for that."
             }
-            guard Handoffs.shared.wait(window: win.id, request: request, timeout: wait) else {
+            guard Handoffs.shared.wait(window: win.id, request: request, timeout: wait, gone: Service.callerGone) else {
                 return "Still with \(userName) after \(Numbers.format(wait)) s. Run the same command to keep waiting."
             }
         }

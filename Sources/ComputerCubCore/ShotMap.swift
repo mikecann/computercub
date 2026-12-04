@@ -13,16 +13,20 @@ public struct ShotMap {
     public let scale: CGSize
     public let size: CGSize  // the picture, in pixels
     public let windowSize: CGSize  // the window when it was taken, in points
+    // What the picture shows floating over the window (its popovers and menus), in points
+    // from the window's top-left. A click goes to the window, not to them.
+    public let covered: [CGRect]
 
-    public init(origin: CGPoint, scale: CGSize, size: CGSize, windowSize: CGSize) {
+    public init(origin: CGPoint, scale: CGSize, size: CGSize, windowSize: CGSize, covered: [CGRect] = []) {
         self.origin = origin
         self.scale = scale
         self.size = size
         self.windowSize = windowSize
+        self.covered = covered
     }
 
-    public init(origin: CGPoint, scale: CGFloat, size: CGSize, windowSize: CGSize) {
-        self.init(origin: origin, scale: CGSize(width: scale, height: scale), size: size, windowSize: windowSize)
+    public init(origin: CGPoint, scale: CGFloat, size: CGSize, windowSize: CGSize, covered: [CGRect] = []) {
+        self.init(origin: origin, scale: CGSize(width: scale, height: scale), size: size, windowSize: windowSize, covered: covered)
     }
 
     public func point(x: Double, y: Double) -> CGPoint {
@@ -33,21 +37,23 @@ public struct ShotMap {
         x >= 0 && y >= 0 && CGFloat(x) < size.width && CGFloat(y) < size.height
     }
 
-    // Whether the picture pixel at x, y is all window. A pixel that's even partly a menu
-    // hanging off the window isn't: a click there could be meant for the menu, and it
-    // would go to the window under it. A whole-window shot's pixels always are, edges
-    // included, as the picture covers the window exactly.
+    // Whether the picture pixel at x, y is all window. A pixel that's even partly a menu or
+    // popover, hanging off the window or over it, isn't: a click there could be meant for
+    // the menu, and it would go to the window under it. A whole-window shot's pixels always
+    // are, edges included, as the picture covers the window exactly.
     public func inWindow(x: Double, y: Double) -> Bool {
-        func within(_ v: Double, _ origin: CGFloat, _ scale: CGFloat, _ side: CGFloat) -> Bool {
-            let lo = origin + CGFloat(v.rounded(.down)) / scale, hi = lo + 1 / scale
-            return lo >= -1e-6 && hi <= side + 1e-6
-        }
-        return within(x, origin.x, scale.width, windowSize.width) && within(y, origin.y, scale.height, windowSize.height)
+        let px = CGRect(x: origin.x + CGFloat(x.rounded(.down)) / scale.width, y: origin.y + CGFloat(y.rounded(.down)) / scale.height,
+                        width: 1 / scale.width, height: 1 / scale.height)
+        guard px.minX >= -1e-6, px.minY >= -1e-6, px.maxX <= windowSize.width + 1e-6, px.maxY <= windowSize.height + 1e-6 else { return false }
+        // Touching a popover's edge isn't over it.
+        return !covered.contains { $0.intersection(px).width > 1e-6 && $0.intersection(px).height > 1e-6 }
     }
 
-    // A point in a pixel inWindow allows, kept just inside the window.
-    public func clamped(_ p: CGPoint) -> CGPoint {
-        CGPoint(x: min(max(p.x, 0), max(0, windowSize.width - 0.5)), y: min(max(p.y, 0), max(0, windowSize.height - 0.5)))
+    // A point in a pixel inWindow allows, kept just inside the window, as it was and (when
+    // given) as it is now: within a point of the shot's size, it may have shrunk a little.
+    public func clamped(_ p: CGPoint, to now: CGSize? = nil) -> CGPoint {
+        let w = min(windowSize.width, now?.width ?? .infinity), h = min(windowSize.height, now?.height ?? .infinity)
+        return CGPoint(x: min(max(p.x, 0), max(0, w - 0.5)), y: min(max(p.y, 0), max(0, h - 0.5)))
     }
 
     // Picture pixels per point, across and down, for a picture of `area`. Zero for no area.

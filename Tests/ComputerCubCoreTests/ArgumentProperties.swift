@@ -18,7 +18,7 @@ private let word = G.oneOf([G.string("ab-1 é", max: 4).map { $0.hasPrefix("--")
 private let part = G.oneOf([
     word.map(Part.word),
     G.element(flagKeys).map(Part.flag),
-    zip(G.element(Array(CommandArguments.valued).sorted()), anyText).map(Part.valued),
+    zip(G.element(CommandArguments.valued.sorted()), anyText).map(Part.valued),
 ])
 
 private func argv(_ parts: [Part]) -> [String] {
@@ -40,6 +40,10 @@ final class GeneratorProperties: XCTestCase {
             let got = (0..<size).map { v -> Int in var t = Tape(replay: [UInt64(v)]); return G.int(r).run(&t) }
             XCTAssertEqual(got.sorted(), Array(r), "\(r)")
             if r.contains(0) { XCTAssertEqual(got.first, 0, "\(r) shrinks to 0") }
+        }
+        // Ranges too wide for their size to fit in an Int still give values in them.
+        for r in [Int.min...0, Int.min...Int.max, 0...Int.max] {
+            forAll(G.int(r), count: 50) { r.contains($0) }
         }
     }
 }
@@ -67,27 +71,30 @@ final class CommandArgumentProperties: XCTestCase {
     // A valued flag with nothing after it is there but empty, so `has` sees it and its
     // number parses as nothing rather than eating a word that isn't there.
     func testATrailingValuedFlagIsPresentButEmpty() {
-        forAll(zip(G.array(word, max: 4), G.element(Array(CommandArguments.valued)))) { words, key in
+        forAll(zip(G.array(word, max: 4), G.element(CommandArguments.valued.sorted()))) { words, key in
             let a = CommandArguments(words + ["--" + key])
             return a.pos == words && a.flags == [key: ""]
         }
     }
 
-    // Whatever the tokens, parsing loses nothing and invents nothing: words keep their
-    // order, --local is never an option, no key is empty, and every token is accounted for.
-    func testAnyArgvIsFullyAccountedFor() {
+    // Whatever the tokens, the parse is the one the rules give, worked out here a token at
+    // a time from the end: before a `--`, a "--key" is a flag (taking the next token as its
+    // value if it's a valued one), and anything else (--local included) is a word.
+    func testAnyArgvParsesAsTheRulesSay() {
         forAll(G.array(anyText, max: 10)) { argv in
-            let a = CommandArguments(argv)
-            if a.flags.keys.contains("local") { return "--local became a flag" }
-            if a.flags.keys.contains("") { return "empty flag key" }
-            var rest = a.pos[...]
-            for s in argv where s == rest.first { rest = rest.dropFirst() }
-            if !rest.isEmpty { return "pos \(a.pos) isn't in argv order" }
-            if !argv.contains(where: { $0.hasPrefix("--") && $0 != "--local" }) {
-                return a.pos == argv && a.flags.isEmpty ? nil : "plain words changed"
+            var pos: [String] = [], flags: [String: String] = [:]
+            var rest = argv[...], options = true
+            while let s = rest.popFirst() {
+                guard options, s.hasPrefix("--"), s != "--local" else { pos.append(s); continue }
+                if s == "--" { options = false; continue }
+                let key = String(s.dropFirst(2))
+                flags[key] = CommandArguments.valued.contains(key) ? (rest.popFirst() ?? "") : ""
             }
-            return nil
+            let a = CommandArguments(argv)
+            if a.pos != pos { return "pos \(a.pos) != \(pos)" }
+            return a.flags == flags ? nil : "flags \(a.flags) != \(flags)"
         }
+        XCTAssertEqual(CommandArguments(["--all", "w1"]).pos, ["w1"])
     }
 
     // Only a leading --local picks local execution, and it takes nothing else with it.
@@ -103,13 +110,16 @@ final class CommandArgumentProperties: XCTestCase {
 final class ClientSessionProperties: XCTestCase {
     private struct Trace { var calls: [(args: [String], app: URL?)] = []; var local: [[String]] = []; var restarts = 0 }
 
-    // Every routing case: private or not, with or without an app, any reply sequence.
+    // Every routing case (private or not, with or without an app, any replies, a restart
+    // that works or doesn't) against what should happen, reply for reply. Each reply says
+    // which one it is, so handing back the wrong one shows.
     func testRoutingNeverBreaksThePrivateOrRestartRules() {
-        let reply = G.optional(zip(G.bool, G.bool).map { ClientReply(ok: $0, out: "r", restart: $1) })
+        let reply = G.optional(zip(G.bool, G.bool))
         let gen = zip(zip(G.array(anyText, max: 4), G.bool), G.bool, G.bool, G.array(reply, max: 3))
         let app = URL(fileURLWithPath: "/fixtures/ComputerCub.app")
-        forAll(gen) { first, isPrivate, hasApp, replies in
+        forAll(gen) { first, isPrivate, hasApp, flags in
             let (argv, restarted) = first
+            let replies = flags.enumerated().map { i, f in f.map { ClientReply(ok: $0.0, out: "reply \(i)", restart: $0.1) } }
             var t = Trace(), queue = replies
             let out = ClientSession.run(
                 ClientArguments(argv), isPrivate: isPrivate, app: hasApp ? app : nil,
@@ -117,23 +127,24 @@ final class ClientSessionProperties: XCTestCase {
                 local: { t.local.append($0); return ClientReply(ok: true, out: "local") },
                 restart: { _ in t.restarts += 1; return restarted })
             let command = ClientArguments(argv).command
-            if argv.first == "--local" {
-                return t.local == [command] && t.calls.isEmpty && t.restarts == 0 ? nil : "--local didn't stay local"
+            // What should happen: the reply, how many calls, whether it restarted.
+            let firstReply = replies.first ?? nil
+            let expect: (out: ClientReply?, calls: Int, restarts: Int, local: Bool)
+            if argv.first == "--local" || (!isPrivate && !hasApp) {
+                expect = (ClientReply(ok: true, out: "local"), 0, 0, true)
+            } else if isPrivate || firstReply == nil || firstReply!.ok || !firstReply!.restart {
+                // Private never launches or restarts; a reply that worked, or doesn't ask, stands.
+                expect = (firstReply, 1, 0, false)
+            } else if !restarted {
+                expect = (firstReply, 1, 1, false)
+            } else {
+                expect = (replies.count > 1 ? replies[1] : nil, 2, 1, false)
             }
+            if out?.out != expect.out?.out || out?.ok != expect.out?.ok || out?.restart != expect.out?.restart { return "got \(String(describing: out)), expected \(String(describing: expect.out))" }
+            if t.calls.count != expect.calls || t.restarts != expect.restarts { return "\(t.calls.count) calls and \(t.restarts) restarts" }
+            if (t.local == [command]) != expect.local || t.local.count > 1 { return "local \(t.local)" }
             if !t.calls.allSatisfy({ $0.args == command }) { return "sent other args" }
-            if isPrivate {
-                if !t.local.isEmpty { return "private fell back to local" }
-                if t.restarts > 0 || t.calls.count != 1 || t.calls[0].app != nil { return "private could launch or restart" }
-                return nil
-            }
-            if t.restarts > 1 || t.calls.count > 2 { return "restarted more than once" }
-            if !hasApp { return t.local == [command] && t.calls.isEmpty ? nil : "unbundled didn't run locally" }
-            if t.calls.count == 2 && (t.restarts != 1 || !restarted) { return "retried without a restart" }
-            // A restart that didn't happen isn't replayed: the reply asking for it stands.
-            if t.restarts == 1 && !restarted && (t.calls.count != 1 || out?.restart != true) { return "replayed after a failed restart" }
-            // A reply is only ever the last one the service gave.
-            if let out, t.calls.count == 2, let second = replies.dropFirst().first ?? nil, out.out != second.out { return "wrong reply" }
-            if out == nil && (replies.first ?? nil) != nil && t.calls.count == 1 { return "lost the reply" }
+            if isPrivate && t.calls.contains(where: { $0.app != nil }) { return "private could launch" }
             return nil
         }
     }
