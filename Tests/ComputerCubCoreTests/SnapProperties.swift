@@ -223,28 +223,53 @@ final class ShotScaleProperties: XCTestCase {
 }
 
 final class ShotOverhangProperties: XCTestCase {
-    // A shot with a menu hanging off the window's left or right (its picture starts before
-    // the window or ends after it): a pixel over the menu, even one pixel off the edge, is
-    // never taken for the window, once the menu is at least a picture pixel wide.
+    // A shot with a menu hanging off any side of the window, whole or cropped to a strip
+    // of it: a pixel over the menu, even a fraction of a point past the edge, is never
+    // taken for the window, however thin the menu and however the sides rounded.
     func testAPixelOverAMenuOffTheEdgeIsRefused() {
-        let gen = zip(zip(G.int(100...2000), G.int(100...1500)), zip(G.int(0...400), G.int(0...400)), G.oneOf([G.just(1600), G.int(16...3000)]), G.element([1, 2] as [CGFloat]))
-        forAll(gen) { win, hang, maxSide, display in
+        let hang = zip(G.oneOf([G.int(0...3), G.int(0...400)]), G.oneOf([G.int(0...3), G.int(0...400)]))
+        let gen = zip(zip(G.int(100...2000), G.int(100...1500)), zip(hang, hang), zip(G.oneOf([G.just(1600), G.int(16...3000)]), G.element([1, 2] as [CGFloat])),
+                      G.optional(zip(zip(G.double(0...1), G.double(0...1)), zip(G.double(0...1), G.double(0...1)))))
+        forAll(gen) { win, hangs, shot, crop in
+            let (maxSide, display) = shot
+            let ((left, right), (top, below)) = hangs
             let window = CGSize(width: win.0, height: win.1)
-            let area = CGSize(width: window.width + CGFloat(hang.0 + hang.1), height: window.height)
+            let area = CGSize(width: window.width + CGFloat(left + right), height: window.height + CGFloat(top + below))
             var size = CGSize(width: area.width * display, height: area.height * display)
             let long = max(size.width, size.height)
             if long > CGFloat(maxSide) { size = CGSize(width: size.width * CGFloat(maxSide) / long, height: size.height * CGFloat(maxSide) / long) }
             let picture = CGSize(width: max(1, size.width.rounded()), height: max(1, size.height.rounded()))
             let s = ShotMap.scale(picture: picture, covering: area)
-            let map = ShotMap(origin: CGPoint(x: -CGFloat(hang.0), y: 0), scale: s, size: picture, windowSize: window)
-            for x in stride(from: 0.0, to: Double(picture.width), by: max(1, Double(picture.width) / 97)) + [Double(picture.width) - 1] {
-                let p = map.point(x: x, y: 0)
-                // A menu narrower than a picture pixel can't be told from the window's edge.
-                let px = 1 / s
-                let overMenu = (p.x < 0 && CGFloat(hang.0) >= px) || (p.x >= window.width && CGFloat(hang.1) >= px)
-                if overMenu && map.inWindow(p) { return "pixel \(x) is over the menu at \(p.x) but taken for the window" }
+            var origin = CGPoint(x: -CGFloat(left), y: -CGFloat(top)), pixels = picture
+            // An element's shot: a rect anywhere in the area, as Shot.capture crops it.
+            if let ((x, y), (w, h)) = crop {
+                let el = CGRect(x: origin.x + x * area.width, y: origin.y + y * area.height, width: w * area.width, height: h * area.height)
+                guard let r = ShotMap.crop(el, origin: origin, scale: s, picture: picture) else { return nil }
+                origin = CGPoint(x: origin.x + r.minX / s, y: origin.y + r.minY / s)
+                pixels = r.size
             }
+            let map = ShotMap(origin: origin, scale: s, size: pixels, windowSize: window, hangsRight: right > 0, hangsBelow: below > 0)
+            let xs = stride(from: 0.0, to: Double(pixels.width), by: max(1, Double(pixels.width) / 37)) + [Double(pixels.width) - 1]
+            let ys = stride(from: 0.0, to: Double(pixels.height), by: max(1, Double(pixels.height) / 37)) + [Double(pixels.height) - 1]
+            for x in xs { for y in ys {
+                let p = map.point(x: x, y: y)
+                let overMenu = p.x < 0 || p.y < 0 || (p.x >= window.width && right > 0) || (p.y >= window.height && below > 0)
+                if overMenu && map.inWindow(p) { return "pixel \(x),\(y) is over the menu at \(p) but taken for the window" }
+            } }
             return nil
         }
+    }
+
+    // Codex's case (4 Dec 2026): a 400×1400 window with a menu one point off its right. The
+    // default shot is 458×1600, so the menu is barely over a picture pixel, and rounding
+    // made the picture's extent look like the window's own edge.
+    func testAThinMenuOffTheRightIsTheMenus() {
+        let s = ShotMap.scale(picture: CGSize(width: 458, height: 1600), covering: CGSize(width: 401, height: 1400))
+        let map = ShotMap(origin: .zero, scale: s, size: CGSize(width: 458, height: 1600), windowSize: CGSize(width: 400, height: 1400), hangsRight: true)
+        XCTAssertFalse(map.inWindow(map.point(x: 457.5, y: 200)))
+        XCTAssertTrue(map.inWindow(map.point(x: 456, y: 200)))
+        // The same edge with nothing hanging off it keeps its rounding allowance.
+        let plain = ShotMap(origin: .zero, scale: s, size: CGSize(width: 458, height: 1600), windowSize: CGSize(width: 400, height: 1400))
+        XCTAssertTrue(plain.inWindow(CGPoint(x: 400.3125, y: 200)))
     }
 }

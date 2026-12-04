@@ -9,12 +9,19 @@ public struct ShotMap {
     public let scale: CGFloat  // picture pixels per point
     public let size: CGSize  // the picture, in pixels
     public let windowSize: CGSize  // the window when it was taken, in points
+    // Whether the shot took in a menu or popover hanging off the window's right or bottom.
+    // Kept apart from the picture's size, which is rounded and may be cropped, so neither
+    // can hide one.
+    public let hangsRight: Bool
+    public let hangsBelow: Bool
 
-    public init(origin: CGPoint, scale: CGFloat, size: CGSize, windowSize: CGSize) {
+    public init(origin: CGPoint, scale: CGFloat, size: CGSize, windowSize: CGSize, hangsRight: Bool = false, hangsBelow: Bool = false) {
         self.origin = origin
         self.scale = scale
         self.size = size
         self.windowSize = windowSize
+        self.hangsRight = hangsRight
+        self.hangsBelow = hangsBelow
     }
 
     public func point(x: Double, y: Double) -> CGPoint {
@@ -25,14 +32,16 @@ public struct ShotMap {
         x >= 0 && y >= 0 && CGFloat(x) < size.width && CGFloat(y) < size.height
     }
 
-    // In the window. At a right or bottom edge where the picture ends too, a picture pixel
+    // In the window. At a right or bottom edge with nothing hanging off it, a picture pixel
     // past it counts: the picture's sides are whole pixels, so its last row can reach a
-    // fraction of a point past the window. Not where the picture goes on past the window
-    // (a menu hanging off it): those pixels are the menu's.
+    // fraction of a point past the window. Where a menu hangs off, those pixels are the
+    // menu's. Until 4 Dec 2026 that was judged from the picture's extent, which rounding
+    // or a crop could bring back inside the window, letting a click on a thin menu land
+    // on the window under it.
     public func inWindow(_ p: CGPoint) -> Bool {
         let px = 1 / scale
-        let right = windowSize.width + (origin.x + size.width / scale < windowSize.width + px ? px : 0)
-        let bottom = windowSize.height + (origin.y + size.height / scale < windowSize.height + px ? px : 0)
+        let right = windowSize.width + (hangsRight ? 0 : px)
+        let bottom = windowSize.height + (hangsBelow ? 0 : px)
         return p.x >= 0 && p.y >= 0 && p.x < right && p.y < bottom
     }
 

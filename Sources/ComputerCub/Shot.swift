@@ -45,8 +45,9 @@ enum Shot {
         let maxSide = maxSide > 0 ? maxSide : 1600  // 0 or less made an empty capture
         let extra = Set(overlays.map(\.id))
         // Where the picture's top-left is on screen, for cropping to an element.
+        let frame = win.el.frame ?? .null
         var origin = win.el.frame?.origin ?? .zero
-        let area = overlays.reduce(win.el.frame ?? .null) { $0.union($1.frame) }
+        let area = overlays.reduce(frame) { $0.union($1.frame) }
         if !overlays.isEmpty { origin = area.origin }
         Task.detached {
             do {
@@ -100,7 +101,8 @@ enum Shot {
             }
         }
         let map = s > 0 ? ShotMap(origin: CGPoint(x: corner.x - wf.minX, y: corner.y - wf.minY), scale: s,
-                                  size: CGSize(width: image.width, height: image.height), windowSize: wf.size) : nil
+                                  size: CGSize(width: image.width, height: image.height), windowSize: wf.size,
+                                  hangsRight: area.maxX > frame.maxX, hangsBelow: area.maxY > frame.maxY) : nil
 
         sweep()
         try FileManager.default.createDirectory(at: Paths.shots, withIntermediateDirectories: true)
