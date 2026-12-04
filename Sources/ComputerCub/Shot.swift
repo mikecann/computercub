@@ -42,7 +42,8 @@ enum Shot {
         let done = DispatchSemaphore(value: 0)
         let id = win.id
         let shrink = crop == nil
-        let maxSide = maxSide > 0 ? maxSide : 1600  // 0 or less made an empty capture
+        // 0 or less made an empty capture, and a few pixels one whose sides round apart.
+        let maxSide = maxSide > 0 ? Swift.max(32, maxSide) : 1600
         let extra = Set(overlays.map(\.id))
         // Where the picture's top-left is on screen, for cropping to an element.
         var origin = win.el.frame?.origin ?? .zero

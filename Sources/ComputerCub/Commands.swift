@@ -1219,7 +1219,7 @@ final class Commands {
                     Input.post(wheel: lines, at: mid, in: win)
                     usleep(300_000)
                     if let after = Shot.thumb(win), PictureChange.moved(before, after, width: 64) {
-                        let flicks = max(1, Int((f.height * 0.4 / Input.flickPoints).rounded()))
+                        let flicks = max(1, Int(Wheel.lines(f.height * 0.4, perLine: Input.flickPoints, up: true)))
                         for _ in 1..<flicks {
                             Input.post(wheel: lines, at: mid, in: win)
                             usleep(300_000)
@@ -1427,21 +1427,29 @@ final class Commands {
             desk.agent = agent
             desk.session = session
             let w = try desk.window(target)
-            // It's Mike's turn in there, so the "agent at work" mark comes off.
-            Marks.shared.hide(w.id)
-            Input.bringForward(w)
-            if desk.lastLook(w.id) == nil { desk.saw(Snapshot.lines(w, desk), in: w.id) }
             return (w, desk.header(w))
         }
-        let frame = win.el.frame
-        // Run again after he clicked Done, it's done: no second panel to click.
-        let shown = DispatchQueue.main.sync { Handoffs.shared.show(window: win.id, message: message, near: frame) }
-        if shown.step != .alreadyDone {
+        let (step, request) = Handoffs.shared.ask(window: win.id, message: message)
+        if case .busy(let other) = step {
+            throw CubError("\(userName) already has a handoff open on \(label): \"\(other)\". Wait for that one (`--wait`), then ask for this.")
+        }
+        // Run again after he clicked Done, it's done: no second panel, and his window
+        // isn't pulled forward again.
+        if step != .alreadyDone {
+            work.sync {
+                desk.session = session
+                // It's Mike's turn in there, so the "agent at work" mark comes off.
+                Marks.shared.hide(win.id)
+                Input.bringForward(win)
+                if desk.lastLook(win.id) == nil { desk.saw(Snapshot.lines(win, desk), in: win.id) }
+            }
+            let frame = win.el.frame
+            DispatchQueue.main.sync { Handoffs.shared.show(window: win.id, message: message, near: frame) }
             guard let wait else {
                 return "Over to \(userName) in \(label): \(message)\nThe panel stays up until they click Done. `--wait 300` waits for that."
             }
-            guard Handoffs.shared.wait(window: win.id, request: shown.request, timeout: wait) else {
-                return "Still with \(userName) after \(Int(wait)) s. Run the same command to keep waiting."
+            guard Handoffs.shared.wait(window: win.id, request: request, timeout: wait) else {
+                return "Still with \(userName) after \(Numbers.format(wait)) s. Run the same command to keep waiting."
             }
         }
         return work.sync {

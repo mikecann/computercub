@@ -9,7 +9,8 @@ final class ElementNumberProperties: XCTestCase {
     func testNoNumberIsReusedAcrossAnyRunOfRestarts() {
         // Each run: how many numbers it hands out, and after which ones a window ref saves.
         let run = zip(G.int(0...1200), G.array(G.int(0...1200), max: 3))
-        forAll(zip(G.optional(G.int(-5...3000)), G.array(run, max: 5))) { firstSaved, runs in
+        let near = G.int(0...3000).map { Int.max - 10_000_000 + $0 }
+        forAll(zip(G.optional(G.oneOf([G.int(-5...3000), near])), G.array(run, max: 5))) { firstSaved, runs in
             var saved = firstSaved
             var handed = Set<Int>()
             for (count, windowSaves) in runs {
@@ -33,7 +34,8 @@ final class ElementNumberProperties: XCTestCase {
         forAll(G.oneOf([G.anyInt, G.element([Int.max, Int.max - 1, Int.max - 500, Int.min, 0, -1])])) { saved in
             var n = ElementNumbers(saved: saved)
             let a = n.mint().number, b = n.mint().number
-            return a >= 1 && b > a && n.reserved > b
+            // Counting up, unless it's stopped at the very top.
+            return a >= 1 && (b > a || a == .max) && n.reserved >= b
         }
     }
 }
@@ -142,7 +144,8 @@ final class PresenceProperties: XCTestCase {
     // A borrow's own input never makes him look present: if he was away before it, and
     // the only input since is the borrow's, he's still away.
     func testABorrowAloneNeverMakesHimPresent() {
-        forAll(zip(G.double(121...100_000), G.double(0...3600), G.double(0...2))) { awayFor, sinceBorrow, lag in
+        // Up to 1.99 s: at exactly 2, Date's rounding (about 1e-10 s) can land either side.
+        forAll(zip(G.double(121...100_000), G.double(0...3600), G.double(0...1.99))) { awayFor, sinceBorrow, lag in
             var p = Presence()
             let end = self.now.addingTimeInterval(-sinceBorrow)
             p.borrowEnded(at: end, humanBefore: end.addingTimeInterval(-awayFor))
@@ -271,8 +274,8 @@ final class HandoffLedgerProperties: XCTestCase {
                     let (step, id) = ledger.ask(w, message: message, now: now)
                     let expect: HandoffLedger<Int>.Step
                     if let m = state[w], m.doneAt == nil {
-                        expect = .alreadyUp
-                        if id != m.id { return "alreadyUp with another request" }
+                        expect = m.message == message ? .alreadyUp : .busy(m.message)
+                        if id != m.id { return "pending, but another request" }
                     } else if let m = state[w], let at = m.doneAt, !m.heard, m.message == message, now.timeIntervalSince(at) < 600 {
                         expect = .alreadyDone
                         state[w]!.heard = true
@@ -282,6 +285,7 @@ final class HandoffLedgerProperties: XCTestCase {
                         state[w] = Model(id: id, message: message, doneAt: nil, heard: false)
                     }
                     if step != expect { return "ask on \(w) gave \(step), expected \(expect)" }
+                    if case .busy = step { continue }
                     issued.append((w, id))
                 }
             }
@@ -302,6 +306,18 @@ final class HandoffLedgerProperties: XCTestCase {
         XCTAssertEqual(l.ask(3, message: "pick an account", now: t + 330).step, .show)
     }
 
+    // A different task while a panel's up is refused, not tied to that panel's Done.
+    func testADifferentTaskWaitsItsTurn() {
+        var l = HandoffLedger<Int>()
+        let t = Date(timeIntervalSinceReferenceDate: 0)
+        let first = l.ask(3, message: "sign in", now: t).id
+        XCTAssertEqual(l.ask(3, message: "pick an account", now: t + 1).step, .busy("sign in"))
+        XCTAssertEqual(l.ask(3, message: "sign in", now: t + 2).step, .alreadyUp)
+        l.done(3, now: t + 3)
+        XCTAssertTrue(l.finished(3, id: first))
+        XCTAssertEqual(l.ask(3, message: "pick an account", now: t + 4).step, .show)
+    }
+
     // Two agents waiting on one panel: a new handoff right after the Done doesn't make the
     // slower one miss it.
     func testAWaiterThatMissesTheDoneStillHearsIt() {
@@ -317,7 +333,7 @@ final class HandoffLedgerProperties: XCTestCase {
 }
 
 final class WheelProperties: XCTestCase {
-    // Bursts add up to the scroll (Wheel.lines keeps it to 10,000), all one way, none empty or bigger than a wheel's.
+    // Bursts add up to the scroll (Wheel.lines keeps it to 1,000), all one way, none empty or bigger than a wheel's.
     func testBurstsAddUpAndStaySmall() {
         forAll(G.oneOf([G.int(-200...200), G.int(-10_000...10_000)]).map(Int32.init)) { lines in
             let b = Wheel.bursts(lines)
@@ -331,7 +347,7 @@ final class WheelProperties: XCTestCase {
         let h = G.oneOf([G.double(0...5000), G.element([CGFloat.nan, .infinity, -.infinity, 1e300, -50])])
         forAll(zip(h, G.bool)) { points, up in
             let n = Wheel.lines(points, perLine: 9, up: up)
-            let size = points.isFinite ? Int32(min(max((points / 9).rounded(), 0), 10_000)) : 0
+            let size = points.isFinite ? Int32(min(max((points / 9).rounded(), 0), 1000)) : 0
             return n == (up ? size : -size)
         }
     }

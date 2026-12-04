@@ -9,6 +9,7 @@ public struct HandoffLedger<Window: Hashable> {
         case show  // a new panel
         case alreadyUp  // one's waiting for him; bring it forward
         case alreadyDone  // he's done this very one and no agent has heard yet
+        case busy(String)  // another task's panel is up there; this one waits its turn
     }
 
     // A Done no agent heard about only counts for a re-run this soon after it.
@@ -28,7 +29,9 @@ public struct HandoffLedger<Window: Hashable> {
     // An agent asks Mike to do `message` in a window. The id is what to wait on.
     public mutating func ask(_ w: Window, message: String, now: Date) -> (step: Step, id: Int) {
         if let e = entries[w] {
-            guard let at = e.doneAt else { return (.alreadyUp, e.id) }
+            // One panel a window: a different task waiting on his Done for this one would
+            // report done for something he never saw.
+            guard let at = e.doneAt else { return e.message == message ? (.alreadyUp, e.id) : (.busy(e.message), e.id) }
             let ago = now.timeIntervalSince(at)
             // Only the same request: another task in that window still needs its own panel.
             if !e.heard, e.message == message, ago >= 0, ago < Self.keepsDone {

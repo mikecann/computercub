@@ -16,14 +16,19 @@ final class Handoffs: NSObject {
     // Main thread only.
     private var panels: [CGWindowID: NSPanel] = [:]
 
-    // Main thread only. What it did, and the request to wait on: see HandoffLedger.
-    func show(window id: CGWindowID, message: String, near frame: CGRect?) -> (step: HandoffLedger<CGWindowID>.Step, request: Int) {
+    // Any thread. What a handoff should do, and the request to wait on: see HandoffLedger.
+    func ask(window id: CGWindowID, message: String) -> (step: HandoffLedger<CGWindowID>.Step, request: Int) {
         lock.lock()
+        defer { lock.unlock() }
         let (step, request) = ledger.ask(id, message: message, now: Date())
-        lock.unlock()
-        guard step == .show else {
-            if step == .alreadyUp { panels[id]?.orderFrontRegardless() }
-            return (step, request)
+        return (step, request)
+    }
+
+    // Main thread only. The panel for a request ask said to show, or the one already up.
+    func show(window id: CGWindowID, message: String, near frame: CGRect?) {
+        if let up = panels[id] {
+            up.orderFrontRegardless()
+            return
         }
 
         let title = NSTextField(labelWithString: "Over to you, \(userName)")
@@ -63,9 +68,7 @@ final class Handoffs: NSObject {
         panel.orderFrontRegardless()
         NSSound(named: "Glass")?.play()
 
-        panels[id]?.close()
         panels[id] = panel
-        return (step, request)
     }
 
     @objc private func done(_ sender: NSButton) {

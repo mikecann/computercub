@@ -151,11 +151,11 @@ final class NumberProperties: XCTestCase {
     }
 
     func testSecondsAreFiniteAndNotNegative() {
-        forAll(word) { w in
-            let s = Numbers.seconds(w)
-            let d = Double(w)
-            return s == (d.flatMap { $0.isFinite && $0 >= 0 ? $0 : nil })
-        }
+        let cases: [(String, Double?)] = [("300", 300), ("0", 0), ("0.5", 0.5), ("1e3", 1000), ("-1", nil), ("-0.1", nil),
+                                          ("nan", nil), ("inf", nil), ("1e400", nil), ("", nil), ("5s", nil), (" 5", nil)]
+        for (w, want) in cases { XCTAssertEqual(Numbers.seconds(w), want, w) }
+        // Whatever it takes, it gives back a finite number of seconds, not below zero.
+        forAll(word) { w in Numbers.seconds(w).map { $0.isFinite && $0 >= 0 } ?? true }
     }
 }
 
@@ -168,6 +168,10 @@ final class ShotCropProperties: XCTestCase {
         let gen = zip(rect, zip(G.double(-200...200), G.double(-200...200)), G.element([1, 2, 1.5] as [CGFloat]), zip(G.int(1...2400), G.int(1...1600)))
         forAll(gen) { el, o, scale, pic in
             let origin = CGPoint(x: o.0, y: o.1), picture = CGSize(width: pic.0, height: pic.1)
+            for bad in [CGFloat.nan, .infinity] {
+                if ShotMap.crop(CGRect(x: el.minX, y: el.minY, width: bad, height: el.height), origin: origin, scale: scale, picture: picture) != nil
+                    || ShotMap.crop(el, origin: origin, scale: bad, picture: picture) != nil { return "a non-finite crop wasn't refused" }
+            }
             guard let r = ShotMap.crop(el, origin: origin, scale: scale, picture: picture) else {
                 let raw = CGRect(x: (el.minX - origin.x) * scale, y: (el.minY - origin.y) * scale, width: el.width * scale, height: el.height * scale).integral
                 return raw.intersection(CGRect(origin: .zero, size: picture)).isEmpty ? nil : "dropped a crop that's in the picture"

@@ -35,6 +35,7 @@ public struct ShotMap {
     // rect, so a shot of an element running off the window's top put every later click
     // that far below where the agent aimed. nil when nothing of it is in the picture.
     public static func crop(_ element: CGRect, origin: CGPoint, scale: CGFloat, picture: CGSize) -> CGRect? {
+        guard scale > 0, scale.isFinite, [element.minX, element.minY, element.width, element.height, origin.x, origin.y].allSatisfy(\.isFinite) else { return nil }
         let r = CGRect(x: (element.minX - origin.x) * scale, y: (element.minY - origin.y) * scale,
                        width: element.width * scale, height: element.height * scale).integral
             .intersection(CGRect(origin: .zero, size: picture))

@@ -12,20 +12,20 @@ public struct ElementNumbers {
     private var next: Int
 
     public init(saved: Int? = nil) {
-        // Capped so a damaged refs file can't make counting up overflow and trap. Only a
-        // damaged file says more: 4.6e18 refs would take far longer than any Mac lasts.
-        let start = min(max(1, saved ?? 1), Int.max / 2)
+        let start = max(1, saved ?? 1)
         next = start
         first = start
         reserved = start
     }
 
     // The next number, and whether the reservation grew, so it needs saving.
+    // It stops counting at Int.max rather than overflow and trap, which only a damaged
+    // refs file could get it near.
     public mutating func mint() -> (number: Int, save: Bool) {
         let n = next
-        next += 1
+        if next < .max { next += 1 }
         guard next > reserved else { return (n, false) }
-        reserved = next + 500
+        reserved = next > .max - 500 ? .max : next + 500
         return (n, true)
     }
 }

@@ -339,15 +339,14 @@ enum Input {
     static var presence = Presence()
 
     // Seconds since the last key or mouse input, the HIDIdleTime `ioreg -c IOHIDSystem` shows.
-    // Unreadable counts as input just now: "away" is what lets a borrow take his pointer,
-    // so not knowing mustn't say that.
-    static func idleSeconds() -> Double {
+    // nil when it can't be read.
+    static func idleSeconds() -> Double? {
         let service = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("IOHIDSystem"))
-        guard service != 0 else { return 0 }
+        guard service != 0 else { return nil }
         defer { IOObjectRelease(service) }
         let ns = IORegistryEntryCreateCFProperty(service, "HIDIdleTime" as CFString, kCFAllocatorDefault, 0)?
             .takeRetainedValue() as? NSNumber
-        return ns.map { $0.doubleValue / 1e9 } ?? 0
+        return ns.map { $0.doubleValue / 1e9 }
     }
 
     // Whether an ordinary or floating window above this one overlaps it (layers under the
@@ -390,8 +389,17 @@ enum Input {
 
     // Whether Mike has used the Mac in the last two minutes. When the last input was one of
     // ComputerCub's own borrows made while he was away, he still is.
+    // A clock that can't be read says he's here: "away" is what lets a borrow take his
+    // pointer, so not knowing mustn't say that.
     static func mikeActive(within seconds: Double = 120) -> Bool {
-        presence.active(idle: idleSeconds(), now: Date(), within: seconds)
+        guard let idle = idleSeconds() else { return true }
+        return presence.active(idle: idle, now: Date(), within: seconds)
+    }
+
+    // His last input as a borrow starts; now, when the clock can't be read (see mikeActive).
+    private static func humanNow() -> Date? {
+        guard let idle = idleSeconds() else { return Date() }
+        return presence.lastInput(idle: idle, now: Date())
     }
 
     // Some keys only work in the active app (Chrome's cmd+w needs a key window, which an
@@ -402,7 +410,7 @@ enum Input {
     // switch. So his keys are held meanwhile and replayed once he has his app back.
     static func inFront<T>(_ win: Win, _ body: () throws -> T) rethrows -> T {
         // Before anything's posted, while the idle clock is still his.
-        let human = presence.lastInput(idle: idleSeconds(), now: Date())
+        let human = humanNow()
         let previous = NSWorkspace.shared.frontmostApplication
         let hold = KeyHold.start()
         bringForward(win)
@@ -894,7 +902,7 @@ enum Input {
     private static func realClick(at p: CGPoint, double: Bool, hold: useconds_t = 20_000) {
         // Inside inFront, its record, made after this one, stands; click <ref> --pointer
         // calls this on its own.
-        let human = presence.lastInput(idle: idleSeconds(), now: Date())
+        let human = humanNow()
         defer { presence.borrowEnded(at: Date(), humanBefore: human) }
         let saved = CGEvent(source: nil)?.location
         movePointer(to: p)

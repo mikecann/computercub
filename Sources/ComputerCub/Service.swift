@@ -120,9 +120,9 @@ enum Client {
             return nil
         }
         // Nothing to stop: starting the app just to quit it flashed it up, setup window and all.
-        // Only when nothing's there to answer, not when this process couldn't make a socket.
-        if fd < 0, args.first == "quit", [ENOENT, ECONNREFUSED].contains(lastConnectError) {
-            return Reply(ok: true, out: "ComputerCub isn't running.")
+        if fd < 0, args.first == "quit" {
+            if nothingThere { return Reply(ok: true, out: "ComputerCub isn't running.") }
+            return Reply(ok: false, out: "Couldn't reach ComputerCub to stop it: \(String(cString: strerror(lastConnectError))).")
         }
         if fd < 0, let app {
             // `open` starts it through LaunchServices, so it's its own responsible process.
@@ -164,8 +164,8 @@ enum Client {
         _ = call(["quit"], app: app)
         for _ in 0..<40 {
             let fd = connect()
-            if fd < 0 { return }
-            close(fd)
+            if fd < 0 && nothingThere { return }
+            if fd >= 0 { close(fd) }
             usleep(100_000)
         }
     }
@@ -181,6 +181,8 @@ enum Client {
 
     // Why the last connect failed (errno).
     private static var lastConnectError: Int32 = 0
+    // Whether that was nothing listening, rather than this process failing to ask.
+    private static var nothingThere: Bool { [ENOENT, ECONNREFUSED].contains(lastConnectError) }
 
     // Also Service.listen's check for a live service.
     fileprivate static func connect() -> Int32 {
