@@ -104,7 +104,7 @@ final class Commands {
             switch cmd {
             case "help", "-h", "--help": return Reply(ok: true, out: helpText)
             // Waits for Mike outside the work queue, so other commands still run meanwhile.
-            case "handoff": return Reply(ok: true, out: try handoff(a, agent: agent))
+            case "handoff": return Reply(ok: true, out: try handoff(a, agent: agent, session: session))
             case "setup":
                 guard Paths.policy.allowsSetup else { throw CubError("Private service setup belongs to its owning host. Stop if required OS permissions are missing.") }
                 guard !Thread.isMainThread else { throw CubError("setup needs the ComputerCub app; run the installed `computercub`.") }
@@ -176,7 +176,7 @@ final class Commands {
         case "swipe": return try swipe(try a.at(0, "a window"), Array(a.pos.dropFirst()), pointer: a.has("pointer"))
         case "type":
             let target = try a.at(0, "a ref or window")
-            if target.range(of: #"^e\d+$"#, options: .regularExpression) == nil {
+            if !Ref.isElement(target) {
                 return try type(window: target, try a.at(1, "the text"), submit: a.has("submit"), front: a.has("front"))
             }
             return try type(target, try a.at(1, "the text"), submit: a.has("submit"), keys: a.has("keys"), front: a.has("front"))
@@ -250,9 +250,9 @@ final class Commands {
     private func snap(_ target: String, full: Bool, all: Bool) throws -> String {
         let win = try desk.window(target)
         let lines = Snapshot.lines(win, desk, all: all)
-        let before = desk.lastLines[win.id]
-        desk.lastLines[win.id] = lines
-        let d = Snapshot.diff(full ? nil : before, lines)
+        let before = desk.lastLook(win.id, all: all)
+        desk.saw(lines, in: win.id, all: all)
+        let d = SnapDiff.diff(full ? nil : before, lines)
         return desk.header(win) + (d.full ? "" : " (changes since the last look)") + "\n" + d.text
     }
 
@@ -283,7 +283,7 @@ final class Commands {
 
     private func read(_ target: String) throws -> String {
         let root: AXUIElement, win: Win
-        let isRef = target.range(of: #"^e\d+$"#, options: .regularExpression) != nil
+        let isRef = Ref.isElement(target)
         if isRef {
             (root, win) = try desk.lookup(target)
         } else {
@@ -357,7 +357,7 @@ final class Commands {
 
     private func acting(_ win: Win, settle: Bool = true, _ body: () throws -> String) throws -> String {
         let before = Set(desk.windows(of: win.app).map(\.id))
-        if desk.lastLines[win.id] == nil { desk.lastLines[win.id] = Snapshot.lines(win, desk) }
+        if desk.lastLook(win.id) == nil { desk.saw(Snapshot.lines(win, desk), in: win.id) }
         let earlier = sheetElsewhere(win)
         let shared = desk.sharedWith(win)
         var out: [String]
@@ -375,8 +375,8 @@ final class Commands {
                 if again == lines { break }
                 lines = again
             }
-            let d = Snapshot.diff(desk.lastLines[win.id], lines)
-            desk.lastLines[win.id] = lines
+            let d = SnapDiff.diff(desk.lastLook(win.id), lines)
+            desk.saw(lines, in: win.id)
             // "(no change)" would read as the action having missed in a window like iPhone
             // Mirroring, which can't say what changed.
             if lines.isEmpty {
@@ -389,15 +389,15 @@ final class Commands {
         }
         for w in desk.windows(of: win.app) where w.id != 0 && !before.contains(w.id) {
             let lines = Snapshot.lines(w, desk)
-            desk.lastLines[w.id] = lines
+            desk.saw(lines, in: w.id)
             out.append("New window: \(desk.header(w))\n" + lines.joined(separator: "\n"))
         }
         if let earlier {
             if earlier.sheet.isAlive { out.append("\(desk.ref(for: earlier.host)) still has a sheet open. Keys pointed at \(desk.ref(for: win)) don't reach it; point them at \(desk.ref(for: earlier.host)).") }
         } else if let now = sheetElsewhere(win) {
             let lines = Snapshot.lines(now.host, desk)
-            let d = Snapshot.diff(desk.lastLines[now.host.id], lines)
-            desk.lastLines[now.host.id] = lines
+            let d = SnapDiff.diff(desk.lastLook(now.host.id), lines)
+            desk.saw(lines, in: now.host.id)
             out.append("A sheet opened on another window: \(desk.header(now.host))\n\(d.text)")
         }
         if let shared { out.append(shared) }
@@ -459,8 +459,7 @@ final class Commands {
     // to aim at. A plain AX press can't exist here, so it's --mouse's route by default.
     private func click(_ target: String, _ numbers: [String], double: Bool, pointer: Bool) throws -> String {
         let win = try desk.window(target)
-        let v = numbers.compactMap(Double.init)
-        guard v.count == 2, numbers.count == 2 else {
+        guard let v = Numbers.parse(numbers, counts: [2]) else {
             throw CubError("Give x and y from the window's last shot: `computercub click \(target) 120 340`.")
         }
         let p = try shotPoint(win, target, x: v[0], y: v[1])
@@ -478,8 +477,7 @@ final class Commands {
 
     private func swipe(_ target: String, _ numbers: [String], pointer: Bool) throws -> String {
         let win = try desk.window(target)
-        let v = numbers.compactMap(Double.init)
-        guard v.count == 4, numbers.count == 4 else {
+        guard let v = Numbers.parse(numbers, counts: [4]) else {
             throw CubError("Give where to start and end, from the window's last shot: `computercub swipe \(target) 300 900 300 300`.")
         }
         let a = try shotPoint(win, target, x: v[0], y: v[1]), b = try shotPoint(win, target, x: v[2], y: v[3])
@@ -515,7 +513,7 @@ final class Commands {
         return p
     }
 
-    private func fmt(_ v: Double) -> String { v == v.rounded() ? String(Int(v)) : String(v) }
+    private func fmt(_ v: Double) -> String { Numbers.format(v) }
 
     // A web tree row (ARIA treeitem) answers AXPress by becoming selected, and nothing more:
     // Slack's sidebar row went [selected] and stayed on the old channel. The click handler
@@ -848,7 +846,7 @@ final class Commands {
     private func press(_ target: String, _ combos: [String], front: Bool) throws -> String {
         guard !combos.isEmpty else { throw CubError("Which keys? e.g. `computercub press Finder cmd+shift+g`.") }
         let win: Win
-        if target.range(of: #"^e\d+$"#, options: .regularExpression) != nil {
+        if Ref.isElement(target) {
             let (el, w) = try desk.lookup(target)
             // Asking again from the background can knock a field out of editing.
             if !el.isFocused { el.set(kAXFocusedAttribute, kCFBooleanTrue) }
@@ -990,8 +988,7 @@ final class Commands {
         let bar = ax.element(kAXMenuBarAttribute)
         // An app with no Dock icon never shows its own menus, so its menu is the one under
         // its item in the menu bar.
-        if extra || app.activationPolicy != .regular || bar == nil { return try menuBarItemMenu(app, path) }
-        guard let bar else { throw CubError("\(name) has no menu bar.") }
+        guard let bar, !extra, app.activationPolicy == .regular else { return try menuBarItemMenu(app, path) }
         let parts = menuPath(path)
         var items = bar.elements(kAXChildrenAttribute)
         var trail: [String] = []
@@ -1147,7 +1144,7 @@ final class Commands {
     }
 
     private func scroll(_ target: String, _ direction: String?, at numbers: [String] = [], front: Bool) throws -> String {
-        let isRef = target.range(of: #"^e\d+$"#, options: .regularExpression) != nil
+        let isRef = Ref.isElement(target)
         let el: AXUIElement, win: Win
         if isRef {
             (el, win) = try desk.lookup(target)
@@ -1189,7 +1186,7 @@ final class Commands {
                     let covered = Input.covered(win)
                     if covered { Input.redraw(win) }
                     let before = Shot.thumb(win, width: width)
-                    let lines = Int32((f.height * 0.4 / Input.pointsPerLine).rounded()) * (direction == "up" ? 1 : -1)
+                    let lines = Wheel.lines(f.height * 0.4, perLine: Input.pointsPerLine, up: direction == "up")
                     Input.post(wheel: lines, at: at, in: win)
                     usleep(250_000)
                     if covered { Input.redraw(win) }
@@ -1197,7 +1194,7 @@ final class Commands {
                     guard let before, let after = Shot.thumb(win, width: width) else {
                         return "Sent \(direction) wheel scrolls to the window, but without Screen Recording I can't see whether it moved. Snap again to check."
                     }
-                    guard Shot.moved(before, after, width: width) || parts.contains(where: { Shot.moved(before, after, width: width, part: $0) }) else {
+                    guard PictureChange.moved(before, after, width: width) || parts.contains(where: { PictureChange.moved(before, after, width: width, part: $0) }) else {
                         throw CubError("Nothing moved with a wheel scroll sent to \(target) from the background: it may already be at the \(direction == "up" ? "top" : "bottom"), or the app ignores scrolls it didn't get from the pointer. Take a shot to check.")
                     }
                     return "Scrolled \(direction) with wheel scrolls sent to the window, so \(userName)'s pointer stayed put. Snap again to see what came into view."
@@ -1207,7 +1204,7 @@ final class Commands {
             // over the middle of the window, which the mirror hands the phone.
             return try acting(win, settle: false) {
                 // About half the window per scroll, so what was at the edge stays in view.
-                let lines = Int32((f.height / 2 / Input.pointsPerLine).rounded()) * (direction == "up" ? 1 : -1)
+                let lines = Wheel.lines(f.height / 2, perLine: Input.pointsPerLine, up: direction == "up")
                 let mid = CGPoint(x: f.width / 2, y: f.height / 2)
                 // From the background first. The mirror hands the phone one short flick per
                 // burst of posted wheel events (a lone event did nothing), however many lines
@@ -1221,7 +1218,7 @@ final class Commands {
                     Input.focusBehind(win)
                     Input.post(wheel: lines, at: mid, in: win)
                     usleep(300_000)
-                    if let after = Shot.thumb(win), Shot.moved(before, after) {
+                    if let after = Shot.thumb(win), PictureChange.moved(before, after, width: 64) {
                         let flicks = max(1, Int((f.height * 0.4 / Input.flickPoints).rounded()))
                         for _ in 1..<flicks {
                             Input.post(wheel: lines, at: mid, in: win)
@@ -1273,7 +1270,6 @@ final class Commands {
         }
     }
 
-    // The element's own scroll area if it's in one, otherwise the window's biggest.
     // Another computer's screen, where the list to scroll is wherever it is in the picture:
     // over the point given (from the last shot), or the window's middle. Screen Sharing
     // ignored wheel events posted to it ("Nothing moved"), as iPhone Mirroring does, so it's
@@ -1286,13 +1282,12 @@ final class Commands {
         if numbers.isEmpty {
             p = CGPoint(x: f.width / 2, y: f.height / 2)
         } else {
-            let v = numbers.compactMap(Double.init)
-            guard v.count == 2, numbers.count == 2 else {
+            guard let v = Numbers.parse(numbers, counts: [2]) else {
                 throw CubError("Give x and y from the window's last shot, over the list to scroll: `computercub scroll \(target) down 800 500`.")
             }
             p = try shotPoint(win, target, x: v[0], y: v[1])
         }
-        let lines = Int32((f.height * 0.3 / Input.pointsPerLine).rounded()) * (direction == "up" ? 1 : -1)
+        let lines = Wheel.lines(f.height * 0.3, perLine: Input.pointsPerLine, up: direction == "up")
         // Straight to the pointer: a picture check can't tell a scroll from the other
         // computer's own animation, and posted wheels never moved Screen Sharing.
         return try acting(win, settle: false) {
@@ -1305,6 +1300,7 @@ final class Commands {
         }
     }
 
+    // The element's own scroll area if it's in one, otherwise the window's biggest.
     private func scrollArea(around el: AXUIElement) -> AXUIElement? {
         var cur: AXUIElement? = el
         while let c = cur {
@@ -1334,7 +1330,7 @@ final class Commands {
     // and the pointer goes back where it was afterwards.
     private func drag(_ from: String, _ to: String) throws -> String {
         let (src, win) = try desk.lookup(from)
-        let dest = to.range(of: #"^e\d+$"#, options: .regularExpression) != nil ? try desk.lookup(to) : nil
+        let dest = Ref.isElement(to) ? try desk.lookup(to) : nil
         let destWin = dest == nil ? try desk.window(to) : nil
         return try acting(win) {
             // Scrolled into view first, through Accessibility, which needs no borrow: inside
@@ -1386,8 +1382,7 @@ final class Commands {
 
     private func move(_ target: String, _ numbers: [String]) throws -> String {
         let win = try desk.window(target)
-        let v = numbers.compactMap(Double.init)
-        guard v.count == 2 || v.count == 4 else {
+        guard let v = Numbers.parse(numbers, counts: [2, 4]) else {
             throw CubError("Give x and y (top-left, in points), and optionally width and height: `computercub move \(target) 100 80 1200 800`.")
         }
         var p = CGPoint(x: v[0], y: v[1])
@@ -1404,8 +1399,9 @@ final class Commands {
 
     private func shot(_ target: String, max: Int) throws -> String {
         let el: AXUIElement?, win: Win
-        if target.range(of: #"^e\d+$"#, options: .regularExpression) != nil {
-            (el, win) = try { let (e, w) = try desk.lookup(target); return (e, w) }()
+        if Ref.isElement(target) {
+            let found = try desk.lookup(target)
+            (el, win) = (found.el, found.win)
         } else {
             (el, win) = (nil, try desk.window(target))
         }
@@ -1418,33 +1414,41 @@ final class Commands {
         return [taken.line, shared].compactMap { $0 }.joined(separator: "\n")
     }
 
-    private func handoff(_ a: Args, agent: String?) throws -> String {
+    private func handoff(_ a: Args, agent: String?, session: pid_t?) throws -> String {
         let target = try a.at(0, "a window")
         let message = try a.at(1, "what \(userName) needs to do")
+        let wait = try a.flags["wait"].map { given in
+            guard let s = Numbers.seconds(given) else { throw CubError("--wait takes seconds, such as `--wait 300`.") }
+            return s
+        }
         guard !Thread.isMainThread else { throw CubError("handoff needs the ComputerCub app; run the installed `computercub`.") }
         if screenLocked { throw CubError(ScreenLock.refusal(user: userName)) }
         let (win, label) = try work.sync { () throws -> (Win, String) in
             desk.agent = agent
+            desk.session = session
             let w = try desk.window(target)
             // It's Mike's turn in there, so the "agent at work" mark comes off.
             Marks.shared.hide(w.id)
             Input.bringForward(w)
-            if desk.lastLines[w.id] == nil { desk.lastLines[w.id] = Snapshot.lines(w, desk) }
+            if desk.lastLook(w.id) == nil { desk.saw(Snapshot.lines(w, desk), in: w.id) }
             return (w, desk.header(w))
         }
         let frame = win.el.frame
-        DispatchQueue.main.sync { Handoffs.shared.show(window: win.id, message: message, near: frame) }
-        guard let wait = a.flags["wait"].flatMap(Double.init) else {
-            return "Over to \(userName) in \(label): \(message)\nThe panel stays up until they click Done. `--wait 300` waits for that."
+        // Run again after he clicked Done, it's done: no second panel to click.
+        if DispatchQueue.main.sync(execute: { Handoffs.shared.show(window: win.id, message: message, near: frame) }) != .alreadyDone {
+            guard let wait else {
+                return "Over to \(userName) in \(label): \(message)\nThe panel stays up until they click Done. `--wait 300` waits for that."
+            }
+            guard Handoffs.shared.wait(window: win.id, timeout: wait) else {
+                return "Still with \(userName) after \(Int(wait)) s. Run the same command to keep waiting."
+            }
         }
-        guard Handoffs.shared.wait(window: win.id, timeout: wait) else {
-            return "Still with \(userName) after \(Int(wait)) s. Run the same command to keep waiting."
-        }
-        return try work.sync {
+        return work.sync {
+            desk.session = session
             guard win.el.isAlive else { return "\(userName)'s done; \(label) has closed." }
             let lines = Snapshot.lines(win, desk)
-            let d = Snapshot.diff(desk.lastLines[win.id], lines)
-            desk.lastLines[win.id] = lines
+            let d = SnapDiff.diff(desk.lastLook(win.id), lines)
+            desk.saw(lines, in: win.id)
             return "\(userName)'s done.\n\(label)\(d.full ? "" : " (changes)")\n\(d.text)"
         }
     }

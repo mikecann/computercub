@@ -111,7 +111,7 @@ enum Input {
         if ch == "\t" { return (48, false) }
         if let base = shifted[ch], let code = codes[String(base)] { return (code, true) }
         let lower = Character(ch.lowercased())
-        guard let code = codes[String(lower)], String(lower).count == 1, lower.isASCII else { return nil }
+        guard let code = codes[String(lower)], lower.isASCII else { return nil }
         return (code, ch.isUppercase)
     }
 
@@ -254,12 +254,17 @@ enum Input {
     // Save or Open panel, or System Settings' file picker on its Search Privacy sheet)
     // the app's focused window is the sheet, whose parent is the window, or another sheet.
     static func aimed(_ win: Win) -> Bool {
-        var key = AXUIElementCreateApplication(win.pid).element(kAXFocusedWindowAttribute)
+        isOrSheetOf(AXUIElementCreateApplication(win.pid).element(kAXFocusedWindowAttribute), win)
+    }
+
+    // The window itself, or a sheet on it (sheets can stack a few deep).
+    private static func isOrSheetOf(_ start: AXUIElement?, _ win: Win) -> Bool {
+        var w = start
         for _ in 0..<4 {
-            guard let k = key else { return false }
+            guard let k = w else { return false }
             if CFEqual(k, win.el) { return true }
             guard k.string(kAXRoleAttribute) == kAXSheetRole else { return false }
-            key = k.element(kAXParentAttribute)
+            w = k.element(kAXParentAttribute)
         }
         return false
     }
@@ -325,21 +330,8 @@ enum Input {
     }
 
     // Whether an element is in the window, or a sheet on it.
-    private static func belongs(_ el: AXUIElement, to win: Win) -> Bool {
-        var w = el.element(kAXWindowAttribute)
-        for _ in 0..<4 {
-            guard let k = w else { return false }
-            if CFEqual(k, win.el) { return true }
-            guard k.string(kAXRoleAttribute) == kAXSheetRole else { return false }
-            w = k.element(kAXParentAttribute)
-        }
-        return false
-    }
+    private static func belongs(_ el: AXUIElement, to win: Win) -> Bool { isOrSheetOf(el.element(kAXWindowAttribute), win) }
 
-    // Some keys only work in the active app (Chrome's cmd+w needs a key window, which an
-    // app in the background doesn't have). This brings the window forward just for
-    // them, then gives Mike back whatever he had in front.
-    //
     // MARK: Is Mike at the Mac?
 
     // ComputerCub's borrows of the real pointer or the front app, which the idle clock
@@ -400,6 +392,9 @@ enum Input {
         presence.active(idle: idleSeconds(), now: Date(), within: seconds)
     }
 
+    // Some keys only work in the active app (Chrome's cmd+w needs a key window, which an
+    // app in the background doesn't have). This brings the window forward just for
+    // them, then gives Mike back whatever he had in front.
     // While it's borrowed, Mike's own typing would land in that window: a stray letter
     // went into a TextEdit document, and in System Settings a space flips the focused
     // switch. So his keys are held meanwhile and replayed once he has his app back.
@@ -696,9 +691,7 @@ enum Input {
         guard let w = win.el.frame else { return }
         send(.mouseMoved, at: local, in: win, frame: w, n: 0, CGEventSource(stateID: .hidSystemState))
         usleep(15_000)
-        var left = lines
-        while left != 0 {
-            let n = left > 0 ? min(left, 5) : max(left, -5)
+        for n in Wheel.bursts(lines) {
             guard let e = CGEvent(scrollWheelEvent2Source: CGEventSource(stateID: .hidSystemState), units: .line,
                                   wheelCount: 2, wheel1: n, wheel2: 0, wheel3: 0) else { return }
             e.clearModifiers()  // a stale held cmd or ctrl from the source turns scrolling into zooming
@@ -711,7 +704,6 @@ enum Input {
             setWindowLocation?(e, local)
             skyPost?(win.pid, e)
             e.postToPid(win.pid)
-            left -= n
             usleep(30_000)
         }
     }
@@ -864,15 +856,11 @@ enum Input {
                 movePointer(to: q)
                 usleep(150_000)
             }
-            // In bursts of a few lines, as a wheel sends them, not one big jump.
-            var left = lines
-            while left != 0 {
-                let n = left > 0 ? min(left, 5) : max(left, -5)
+            for n in Wheel.bursts(lines) {
                 let e = CGEvent(scrollWheelEvent2Source: nil, units: .line, wheelCount: 1, wheel1: n, wheel2: 0, wheel3: 0)
                 e?.clearModifiers()  // a stale held ctrl would make this a screen zoom (see KeyEvent)
                 e?.location = p
                 e?.post(tap: .cghidEventTap)
-                left -= n
                 usleep(30_000)
             }
             usleep(300_000)

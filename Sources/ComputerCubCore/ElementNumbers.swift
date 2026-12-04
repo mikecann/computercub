@@ -12,7 +12,8 @@ public struct ElementNumbers {
     private var next: Int
 
     public init(saved: Int? = nil) {
-        let start = max(1, saved ?? 1)
+        // Capped so a damaged refs file can't make counting up overflow and trap.
+        let start = min(max(1, saved ?? 1), 1 << 53)
         next = start
         first = start
         reserved = start

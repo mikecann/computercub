@@ -199,8 +199,6 @@ final class SetupWindowController: NSObject, NSWindowDelegate {
         window?.makeKeyAndOrderFront(nil)
     }
 
-    var windowNumber: Int? { window?.windowNumber }
-
     func windowWillClose(_ notification: Notification) {
         model.stop()
     }

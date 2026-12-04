@@ -1,0 +1,315 @@
+import CoreGraphics
+import XCTest
+@testable import ComputerCubCore
+
+final class ElementNumberProperties: XCTestCase {
+    // Runs one after another, each saving at the points Desktop does (when mint says so,
+    // and whenever a new window ref is saved), and starting from the last thing saved:
+    // no number is ever handed out twice, and every older one reads as stale.
+    func testNoNumberIsReusedAcrossAnyRunOfRestarts() {
+        // Each run: how many numbers it hands out, and after which ones a window ref saves.
+        let run = zip(G.int(0...1200), G.array(G.int(0...1200), max: 3))
+        forAll(zip(G.optional(G.int(-5...3000)), G.array(run, max: 5))) { firstSaved, runs in
+            var saved = firstSaved
+            var handed = Set<Int>()
+            for (count, windowSaves) in runs {
+                var n = ElementNumbers(saved: saved)
+                if handed.contains(where: { $0 >= n.first }) { return "a number from before reads as current" }
+                for i in 0..<count {
+                    if windowSaves.contains(i) { saved = n.reserved }
+                    let (number, save) = n.mint()
+                    if number < n.first || !handed.insert(number).inserted { return "reused e\(number)" }
+                    if number >= n.reserved { return "e\(number) not covered by \(n.reserved)" }
+                    if save { saved = n.reserved }
+                }
+                if windowSaves.contains(count) { saved = n.reserved }
+            }
+            return nil
+        }
+    }
+
+    // Whatever a damaged refs file says, starting never traps and numbers still count up.
+    func testAnySavedValueStartsSafely() {
+        forAll(G.oneOf([G.anyInt, G.element([Int.max, Int.max - 1, Int.max - 500, Int.min, 0, -1])])) { saved in
+            var n = ElementNumbers(saved: saved)
+            let a = n.mint().number, b = n.mint().number
+            return a >= 1 && b > a && n.reserved > b
+        }
+    }
+}
+
+final class ShotMapProperties: XCTestCase {
+    private let map = zip(
+        zip(G.double(-3000...3000), G.double(-3000...3000)),
+        G.element([0.5, 1, 1.5, 2, 3] as [CGFloat]),
+        zip(G.int(1...4000), G.int(1...4000)),
+        zip(G.int(1...3000), G.int(1...3000))
+    ).map { o, s, size, win in
+        ShotMap(origin: CGPoint(x: o.0, y: o.1), scale: s, size: CGSize(width: size.0, height: size.1),
+                windowSize: CGSize(width: win.0, height: win.1))
+    }
+
+    // A pixel and the point it maps to agree, and the picture's corners map to its frame.
+    func testPixelsMapBackAndForth() {
+        forAll(zip(map, G.double(-100...5000), G.double(-100...5000))) { m, x, y in
+            let p = m.point(x: x, y: y)
+            let back = ((p.x - m.origin.x) * m.scale, (p.y - m.origin.y) * m.scale)
+            guard abs(back.0 - x) < 1e-6 * max(1, abs(x)), abs(back.1 - y) < 1e-6 * max(1, abs(y)) else { return "\(p) doesn't map back" }
+            // Moving right or down in the picture moves right or down in the window.
+            let q = m.point(x: x + 1, y: y + 1)
+            return q.x > p.x && q.y > p.y ? nil : "not monotone"
+        }
+    }
+
+    func testInPictureIsExactlyThePixelGrid() {
+        forAll(zip(map, G.double(-10...4100), G.double(-10...4100))) { m, x, y in
+            m.inPicture(x: x, y: y) == (x >= 0 && y >= 0 && x < Double(m.size.width) && y < Double(m.size.height))
+        }
+    }
+
+    // A window the same size, give or take AX's fractions, is never stale; a real resize is.
+    func testOnlyAResizePastAPointIsStale() {
+        forAll(zip(map, G.double(-1...1), G.double(-1...1), G.double(-500...500))) { m, dw, dh, grow in
+            let w = m.windowSize
+            if m.stale(windowSize: CGSize(width: w.width + dw, height: w.height + dh)) { return "jitter read as a resize" }
+            let resized = CGSize(width: w.width + grow, height: w.height)
+            return m.stale(windowSize: resized) == (abs(grow) > 1) ? nil : "resize of \(grow) misread"
+        }
+    }
+}
+
+final class PictureChangeProperties: XCTestCase {
+    private let picture = zip(G.int(1...24), G.int(1...16), G.int(0...255)).flatMap { w, h, base in
+        G.array(zip(G.int(0...(w * h - 1)), G.int(0...255)), max: 40).map { edits in
+            var a = [UInt8](repeating: UInt8(base), count: w * h)
+            var b = a
+            for (i, v) in edits { b[i] = UInt8(v) }
+            if edits.isEmpty { a = b }
+            return (w, a, b)
+        }
+    }
+    private let part = G.optional(zip(G.double(-2...2), G.double(-2...2), G.double(-1...3), G.double(-1...3))
+        .map { CGRect(x: $0, y: $1, width: $2, height: $3) })
+
+    func testNothingChangedIsNeverAMoveAndOrderDoesNotMatter() {
+        forAll(zip(picture, part)) { pic, part in
+            let (w, a, b) = pic
+            if PictureChange.moved(a, a, width: w, part: part) { return "a still picture moved" }
+            return PictureChange.moved(a, b, width: w, part: part) == PictureChange.moved(b, a, width: w, part: part) ? nil : "not symmetric"
+        }
+    }
+
+    // Any rect, even one off the picture, inverted, or not a number, gives an answer.
+    func testAnyPartGivesAnAnswer() {
+        let odd = G.element([CGFloat.nan, .infinity, -.infinity, 1e300, -1e300, 0, 0.5])
+        forAll(zip(picture, odd, odd, odd)) { pic, x, y, s in
+            _ = PictureChange.moved(pic.1, pic.2, width: pic.0, part: CGRect(x: x, y: y, width: s, height: s))
+            // And the parts made from odd AX frames are always inside the picture.
+            let el = CGRect(x: x, y: y, width: s, height: s), win = CGRect(x: 0, y: 0, width: 800, height: 600)
+            return [PictureChange.column(of: el, in: win), PictureChange.band(of: el, in: win)].allSatisfy {
+                $0.minX >= 0 && $0.minY >= 0 && $0.maxX <= 1 && $0.maxY <= 1
+            }
+        }
+    }
+
+    // The watched column and band are always inside the picture, at least their minimum
+    // size, and hold the element's middle when it's in the window.
+    func testColumnAndBandStayInThePicture() {
+        let rect = zip(G.double(-500...3000), G.double(-500...3000), G.double(0...3000), G.double(0...3000))
+            .map { CGRect(x: $0, y: $1, width: $2, height: $3) }
+        forAll(zip(rect, rect)) { el, win in
+            for (r, minSize) in [(PictureChange.column(of: el, in: win), 0.125), (PictureChange.band(of: el, in: win), 0.25)] {
+                if r.minX < 0 || r.minY < 0 || r.maxX > 1 + 1e-9 || r.maxY > 1 + 1e-9 { return "\(r) leaves the picture" }
+                if min(r.width, r.height) < minSize - 1e-9 { return "\(r) too small" }
+            }
+            guard win.width > 0, win.height > 0, win.contains(CGPoint(x: el.midX, y: el.midY)) else { return nil }
+            let c = PictureChange.column(of: el, in: win), mid = (el.midX - win.minX) / win.width
+            return c.minX - 1e-9 <= mid && mid <= c.maxX + 1e-9 ? nil : "column misses the element"
+        }
+    }
+}
+
+final class PresenceProperties: XCTestCase {
+    private let now = Date(timeIntervalSinceReferenceDate: 1_000_000)
+
+    // With no borrow, it's just the idle clock.
+    func testWithoutABorrowItIsTheClock() {
+        forAll(G.double(0...100_000)) { idle in
+            Presence().lastInput(idle: idle, now: self.now) == self.now.addingTimeInterval(-idle)
+        }
+    }
+
+    // A borrow's own input never makes him look present: if he was away before it, and
+    // the only input since is the borrow's, he's still away.
+    func testABorrowAloneNeverMakesHimPresent() {
+        forAll(zip(G.double(121...100_000), G.double(0...3600), G.double(0...2))) { awayFor, sinceBorrow, lag in
+            var p = Presence()
+            let end = self.now.addingTimeInterval(-sinceBorrow)
+            p.borrowEnded(at: end, humanBefore: end.addingTimeInterval(-awayFor))
+            // The clock's last input is the borrow's own, up to 2 s after it ended.
+            let idle = max(0, sinceBorrow - lag)
+            return !p.active(idle: idle, now: self.now) || sinceBorrow + awayFor < 120
+        }
+    }
+
+    // Input after the borrow is his.
+    func testInputAfterABorrowIsHis() {
+        forAll(zip(G.double(0...3600), G.double(0...119))) { sinceBorrow, idle in
+            var p = Presence()
+            let end = self.now.addingTimeInterval(-sinceBorrow)
+            p.borrowEnded(at: end, humanBefore: nil)
+            guard idle + 2 < sinceBorrow else { return true }
+            return p.active(idle: idle, now: self.now)
+        }
+    }
+
+    // A wider window never makes him less present.
+    func testActiveGrowsWithTheWindow() {
+        forAll(zip(G.double(0...1000), G.double(0...1000), G.double(0...1000))) { idle, a, b in
+            let p = Presence()
+            return !p.active(idle: idle, now: self.now, within: min(a, b)) || p.active(idle: idle, now: self.now, within: max(a, b))
+        }
+    }
+}
+
+final class LifecycleProperties: XCTestCase {
+    // It takes the socket exactly when some try finds nothing answering, asks at most
+    // `tries` times, and pauses only between tries.
+    func testSocketClaimAsksAtMostTriesAndPausesBetween() {
+        forAll(zip(G.int(-2...8), G.array(G.bool, max: 10))) { tries, answers in
+            var asked = 0, paused = 0
+            let took = SocketClaim.mayTake(tries: tries, answers: {
+                defer { asked += 1 }
+                return asked < answers.count ? answers[asked] : true
+            }, pause: { paused += 1 })
+            let limit = max(1, tries)
+            let firstFree = (0..<limit).first { $0 < answers.count && !answers[$0] }
+            if took != (firstFree != nil) { return "took \(took) with answers \(answers.prefix(limit))" }
+            if asked != (firstFree.map { $0 + 1 } ?? limit) { return "asked \(asked) times" }
+            if paused != asked - 1 { return "paused \(paused) for \(asked) asks" }
+            return nil
+        }
+    }
+
+    func testScreenGrantRestartsAtMostOncePerWindow() {
+        let t0 = Date(timeIntervalSinceReferenceDate: 0)
+        forAll(zip(G.optional(G.double(-1000...1000)), G.double(-1000...1000), G.double(1...600))) { last, now, window in
+            let ok = ScreenGrant.shouldRestart(lastAsked: last.map { t0.addingTimeInterval($0) }, now: t0.addingTimeInterval(now), window: window)
+            guard let last else { return ok }
+            let ago = now - last
+            return ok == (ago >= window || ago < 0)
+        }
+    }
+
+    // The log's last word on the session is the answer, whatever else is in between.
+    func testMirrorLinkIsTheLastSessionStep() {
+        let line = G.element([
+            "addRemoteTextInputView(_:)", "Removing remoteTextInputView", "removeRemoteTextInputViewIfExists()",
+            "deinit", "sessionDocumentDidChange", "", "{not json",
+        ])
+        forAll(G.array(line, max: 10)) { msgs in
+            let ndjson = msgs.map { $0 == "{not json" ? $0 : #"{"eventMessage":"\#($0)"}"# }.joined(separator: "\n")
+            var expect = MirrorText.Link.unknown
+            for m in msgs where m != "{not json" {
+                if m.hasPrefix("addRemoteTextInputView") { expect = .open }
+                if m.hasPrefix("Removing remoteTextInputView") { expect = .closed }
+            }
+            return MirrorText.link(ndjson: ndjson) == expect
+        }
+    }
+
+    // The walk up from the app's focus finds the target within its bound, and ends on
+    // any tree, loops included.
+    func testKeyFocusFindsAnAncestorAndEndsOnLoops() {
+        // parent[i] is i's parent index, or nil; nodes may loop.
+        let tree = G.int(1...20).flatMap { n in G.array(G.optional(G.int(0...(n - 1))), max: n).map { (n, $0) } }
+        forAll(zip(tree, G.int(0...19), G.optional(G.int(0...19)), G.bool)) { tree, target, focused, says in
+            let (n, parents) = tree
+            let parent = { (i: Int) -> Int? in i < parents.count ? parents[i] : nil }
+            let target = target % n, focused = focused.map { $0 % n }
+            let got = KeyFocus.holds(target: target, appFocused: focused, targetSaysFocused: says, parent: parent, same: ==)
+            guard var at = focused else { return got == says }
+            var path = [at]
+            while path.count < 12, let up = parent(at) { at = up; path.append(at) }
+            return got == path.contains(target)
+        }
+    }
+}
+
+final class HandoffLedgerProperties: XCTestCase {
+    private enum Op { case ask(Int), done(Int), wait(Int), later(Double) }
+
+    // Any run of asks, Dones, waits and time passing, two windows: each Done is heard by
+    // a re-run at most once, a re-run only skips the panel for a Done nobody heard in the
+    // last 10 minutes, a panel waiting for him is never doubled, and a wait is told
+    // "done" only after a Done (or when there's nothing to wait for).
+    func testEachDoneIsHeardAndNeverAskedTwice() {
+        let op = G.oneOf([
+            G.int(0...1).map(Op.ask), G.int(0...1).map(Op.done), G.int(0...1).map(Op.wait),
+            G.element([1.0, 300, 599, 601, 3600]).map(Op.later),
+        ])
+        forAll(G.array(op, max: 14)) { ops in
+            var ledger = HandoffLedger<Int>()
+            var now = Date(timeIntervalSinceReferenceDate: 0)
+            // The model: per window, nothing, waiting, or done at a time and heard or not.
+            var state: [Int: (doneAt: Date?, heard: Bool)] = [:]
+            for o in ops {
+                switch o {
+                case .later(let s): now += s
+                case .done(let w):
+                    ledger.done(w, now: now)
+                    if let s = state[w], s.doneAt == nil { state[w] = (now, false) }
+                case .wait(let w):
+                    let got = ledger.finished(w)
+                    let expect = state[w].map { $0.doneAt != nil } ?? true
+                    if got != expect { return "wait on \(w) said \(got)" }
+                    if got, state[w] != nil { state[w]!.heard = true }
+                case .ask(let w):
+                    let step = ledger.ask(w, now: now)
+                    let expect: HandoffLedger<Int>.Step
+                    if let s = state[w], s.doneAt == nil {
+                        expect = .alreadyUp
+                    } else if let s = state[w], let at = s.doneAt, !s.heard, now.timeIntervalSince(at) < 600 {
+                        expect = .alreadyDone
+                        state[w]!.heard = true
+                    } else {
+                        expect = .show
+                        state[w] = (nil, false)
+                    }
+                    if step != expect { return "ask on \(w) gave \(step), expected \(expect)" }
+                }
+            }
+            return nil
+        }
+    }
+
+    // The bug: Done clicked while the agent wasn't waiting, then the same handoff again.
+    func testARerunAfterDoneIsDoneWithoutASecondPanel() {
+        var l = HandoffLedger<Int>()
+        let t = Date(timeIntervalSinceReferenceDate: 0)
+        XCTAssertEqual(l.ask(3, now: t), .show)
+        l.done(3, now: t + 310)
+        XCTAssertEqual(l.ask(3, now: t + 320), .alreadyDone)
+        XCTAssertEqual(l.ask(3, now: t + 330), .show)
+    }
+}
+
+final class WheelProperties: XCTestCase {
+    // Bursts add up to the scroll (Wheel.lines keeps it to 10,000), all one way, none empty or bigger than a wheel's.
+    func testBurstsAddUpAndStaySmall() {
+        forAll(G.oneOf([G.int(-200...200), G.int(-10_000...10_000)]).map(Int32.init)) { lines in
+            let b = Wheel.bursts(lines)
+            if b.reduce(0, { $0 + Int64($1) }) != Int64(lines) { return "sums to the wrong amount" }
+            if b.contains(where: { $0 == 0 || abs(Int64($0)) > 5 || ($0 > 0) != (lines > 0) }) { return "a burst is empty, big or the wrong way" }
+            return b.count == Int((abs(Int64(lines)) + 4) / 5) ? nil : "\(b.count) bursts"
+        }
+    }
+
+    func testLinesNeverTrapAndPointTheRightWay() {
+        let h = G.oneOf([G.double(0...5000), G.element([CGFloat.nan, .infinity, -.infinity, 1e300, -50])])
+        forAll(zip(h, G.bool)) { points, up in
+            let n = Wheel.lines(points, perLine: 9, up: up)
+            return up ? n >= 0 : n <= 0
+        }
+    }
+}

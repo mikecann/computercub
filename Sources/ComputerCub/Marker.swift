@@ -23,6 +23,8 @@ final class Marks: NSObject {
         let tab: NSPanel
         var last = Date()
         var fading = false
+        // The ring's resize observer; NotificationCenter keeps it, and the ring, until removed.
+        var observer: NSObjectProtocol?
         init(outline: NSPanel, tab: NSPanel) {
             self.outline = outline
             self.tab = tab
@@ -62,6 +64,9 @@ final class Marks: NSObject {
     }
 
     private func show(_ id: CGWindowID, agent: String?) {
+        // A fading mark is on its way out: its fade can't be called back, and setting its
+        // alpha mid-fade left it invisible, so it goes and a fresh one takes its place.
+        if marks[id]?.fading == true { remove(id) }
         let m = marks[id] ?? make(id)
         marks[id] = m
         m.last = Date()
@@ -88,7 +93,8 @@ final class Marks: NSObject {
                     m.outline.animator().alphaValue = 0
                     m.tab.animator().alphaValue = 0
                 }, completionHandler: { [weak self] in
-                    if m.fading { self?.remove(id) }
+                    // Only this mark: by now the window may have a new one.
+                    if m.fading, self?.marks[id] === m { self?.remove(id) }
                 })
             }
             follow(id, m)
@@ -133,8 +139,9 @@ final class Marks: NSObject {
 
     private func remove(_ id: CGWindowID) {
         guard let m = marks.removeValue(forKey: id) else { return }
-        m.outline.orderOut(nil)
-        m.tab.orderOut(nil)
+        if let o = m.observer { NotificationCenter.default.removeObserver(o) }
+        m.outline.close()
+        m.tab.close()
         if marks.isEmpty {
             timer?.invalidate()
             timer = nil
@@ -171,7 +178,7 @@ final class Marks: NSObject {
             let r = glow.bounds.insetBy(dx: Marks.pad - 3.5, dy: Marks.pad - 3.5)
             ring.path = CGPath(roundedRect: r, cornerWidth: 27, cornerHeight: 27, transform: nil)
         }
-        NotificationCenter.default.addObserver(forName: NSView.frameDidChangeNotification, object: glow, queue: .main) { _ in
+        let observer = NotificationCenter.default.addObserver(forName: NSView.frameDidChangeNotification, object: glow, queue: .main) { _ in
             CATransaction.begin()
             CATransaction.setDisableActions(true)
             reshape()
@@ -181,7 +188,9 @@ final class Marks: NSObject {
 
         let tab = Marks.panel()
         tab.contentView = BearView(frame: NSRect(origin: .zero, size: BearView.size))
-        return Mark(outline: outline, tab: tab)
+        let m = Mark(outline: outline, tab: tab)
+        m.observer = observer
+        return m
     }
 
     private static func panel() -> NSPanel {

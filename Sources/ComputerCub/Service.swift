@@ -51,10 +51,12 @@ enum Service {
         guard free else {
             throw CubError("Another ComputerCub is already serving \(Paths.socket), so this one isn't taking it over. Give this one its own folder with COMPUTERCUB_HOME (see AGENTS.md), or stop that one first.")
         }
+        guard var addr = sockaddr_un(path: Paths.socket) else {
+            throw CubError("\(Paths.socket) is longer than a Unix socket path can be (103 bytes). Use a shorter COMPUTERCUB_HOME.")
+        }
         unlink(Paths.socket)
         let fd = socket(AF_UNIX, SOCK_STREAM, 0)
         guard fd >= 0 else { throw CubError("Couldn't make a socket.") }
-        var addr = sockaddr_un(path: Paths.socket)
         let bound = withUnsafePointer(to: &addr) {
             $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { bind(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size)) }
         }
@@ -65,7 +67,11 @@ enum Service {
         Thread.detachNewThread {
             while true {
                 let c = accept(fd, nil, nil)
-                if c < 0 { continue }
+                if c < 0 {
+                    // Out of file descriptors: retrying at once would spin a core until one frees.
+                    if errno == EMFILE || errno == ENFILE { usleep(100_000) }
+                    continue
+                }
                 Thread.detachNewThread { serve(c) }
             }
         }
@@ -75,6 +81,10 @@ enum Service {
         defer { close(c) }
         var on: Int32 = 1
         setsockopt(c, SOL_SOCKET, SO_NOSIGPIPE, &on, socklen_t(MemoryLayout<Int32>.size))
+        // Clients send their one line straight away; one that never does (an `nc -U` left
+        // open) would otherwise hold this thread and its descriptor for good.
+        var patience = timeval(tv_sec: 30, tv_usec: 0)
+        setsockopt(c, SOL_SOCKET, SO_RCVTIMEO, &patience, socklen_t(MemoryLayout<timeval>.size))
         guard let line = Wire.readLine(c),
               let req = try? JSONSerialization.jsonObject(with: line) as? [String: Any],
               let args = req["args"] as? [String] else { return }
@@ -109,6 +119,8 @@ enum Client {
             FileHandle.standardError.write("computercub: couldn't connect to private service at \(Paths.socket). Stop and check the owned server; do not launch a replacement.\n".data(using: .utf8)!)
             return nil
         }
+        // Nothing to stop: starting the app just to quit it flashed it up, setup window and all.
+        if fd < 0, args.first == "quit" { return Reply(ok: true, out: "ComputerCub isn't running.") }
         if fd < 0, let app {
             // `open` starts it through LaunchServices, so it's its own responsible process.
             let p = Process()
@@ -128,7 +140,7 @@ enum Client {
         defer { close(fd) }
         var on: Int32 = 1
         setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &on, socklen_t(MemoryLayout<Int32>.size))
-        var req: [String: Any] = ["args": args, "cwd": FileManager.default.currentDirectoryPath]
+        var req: [String: Any] = ["args": args]
         if let me = Agent.caller() { req["agent"] = me.name; req["session"] = Int(me.pid) }
         Wire.send(fd, req)
         guard let line = Wire.readLine(fd),
@@ -168,7 +180,10 @@ enum Client {
     fileprivate static func connect() -> Int32 {
         let fd = socket(AF_UNIX, SOCK_STREAM, 0)
         guard fd >= 0 else { return -1 }
-        var addr = sockaddr_un(path: Paths.socket)
+        guard var addr = sockaddr_un(path: Paths.socket) else {
+            close(fd)
+            return -1
+        }
         let r = withUnsafePointer(to: &addr) {
             $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { Darwin.connect(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size)) }
         }
@@ -199,6 +214,7 @@ enum Wire {
             var off = 0
             while off < raw.count {
                 let n = write(fd, raw.baseAddress! + off, raw.count - off)
+                if n < 0 && errno == EINTR { continue }
                 if n <= 0 { return }
                 off += n
             }
@@ -210,6 +226,7 @@ enum Wire {
         var buf = [UInt8](repeating: 0, count: 65536)
         while true {
             let n = read(fd, &buf, buf.count)
+            if n < 0 && errno == EINTR { continue }
             if n <= 0 { break }
             if let nl = buf[0..<n].firstIndex(of: 0x0a) {
                 data.append(contentsOf: buf[0..<nl])
@@ -222,10 +239,13 @@ enum Wire {
 }
 
 extension sockaddr_un {
-    init(path: String) {
+    // nil for a path too long to fit, rather than cut short: the cut path was bound, but
+    // the full one unlinked and chmodded, and two homes sharing 103 bytes shared a socket.
+    init?(path: String) {
+        guard path.utf8.count <= 103 else { return nil }
         self.init()
         sun_family = sa_family_t(AF_UNIX)
-        let bytes = Array(path.utf8.prefix(103))
+        let bytes = Array(path.utf8)
         withUnsafeMutableBytes(of: &sun_path) { $0.copyBytes(from: bytes) }
     }
 }

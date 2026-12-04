@@ -50,7 +50,10 @@ final class Desktop {
     // Never reused across restarts: see ElementNumbers.
     private var elementNumbers = ElementNumbers()
     private var webTurnedOn: Set<pid_t> = []
-    var lastLines: [CGWindowID: [String]] = [:]
+    // Each window's last look, per agent session: see LastLooks.
+    private var looks = LastLooks<CGWindowID, pid_t>()
+    func lastLook(_ id: CGWindowID, all: Bool = false) -> [String]? { looks.lines(id, session: session, all: all) }
+    func saw(_ lines: [String], in id: CGWindowID, all: Bool = false) { looks.saw(lines, in: id, session: session, all: all) }
     // How each window's last shot maps onto it, for clicks at a position in the picture.
     var lastShots: [CGWindowID: ShotMap] = [:]
     // Who's running the current command, for the marker on the window it uses.
@@ -84,10 +87,13 @@ final class Desktop {
               let refs = saved["refs"] as? [String: [Int]] else { return }
         nextWindow = saved["next"] as? Int ?? 1
         elementNumbers = ElementNumbers(saved: saved["reservedElements"] as? Int)
-        // Only windows that are still open; the rest would just pile up.
-        let open = Set((CGWindowListCopyWindowInfo([.optionAll], kCGNullWindowID) as? [[String: Any]] ?? [])
-            .compactMap { $0[kCGWindowNumber as String] as? Int })
-        for (r, v) in refs where v.count == 2 && open.contains(v[1]) {
+        // Only windows that are still open, in the same app: window ids and pids start
+        // again after a reboot, and a saved w3 would otherwise name some other app's window.
+        var open: [Int: Int] = [:]
+        for w in CGWindowListCopyWindowInfo([.optionAll], kCGNullWindowID) as? [[String: Any]] ?? [] {
+            if let id = w[kCGWindowNumber as String] as? Int, let pid = w[kCGWindowOwnerPID as String] as? Int { open[id] = pid }
+        }
+        for (r, v) in refs where v.count == 2 && open[v[1]] == v[0] {
             let id = CGWindowID(v[1])
             windowRefs[id] = r
             windowsByRef[r] = (pid_t(v[0]), id)
@@ -255,11 +261,11 @@ final class Desktop {
     // A window can be named as w3, an element ref (its window), an app ("Finder"), an app
     // and part of a title ("Chrome:Web Store"), or "front" for whatever Mike is looking at.
     func window(_ target: String) throws -> Win {
-        if target.range(of: #"^w\d+$"#, options: .regularExpression) != nil {
+        if Ref.isWindow(target) {
             guard let w = windowsByRef[target] else { throw CubError("No window \(target). `computercub windows` lists them.") }
             return try window(pid: w.pid, id: w.id, ref: target)
         }
-        if target.range(of: #"^e\d+$"#, options: .regularExpression) != nil { return try lookup(target).win }
+        if Ref.isElement(target) { return try lookup(target).win }
 
         var appQuery = target, titleQuery = ""
         if let i = target.firstIndex(of: ":") {
@@ -315,7 +321,7 @@ final class Desktop {
     // Which app owns a drop target, so a drag between apps isn't mistaken for
     // something covering it.
     func windowOwner(_ target: String) -> pid_t? {
-        if target.range(of: #"^e\d+$"#, options: .regularExpression) != nil { return elementsByRef[target]?.pid }
+        if Ref.isElement(target) { return elementsByRef[target]?.pid }
         return try? window(target).pid
     }
 

@@ -329,8 +329,7 @@ final class Phone {
     }
 
     private func numbers(_ a: Args, _ n: Int, _ example: String) throws -> [Double] {
-        let v = a.pos.dropFirst().compactMap(Double.init)
-        guard v.count == n, a.pos.count == n + 1 else { throw CubError("Give positions from the phone's last shot: \(example).") }
+        guard let v = Numbers.parse(Array(a.pos.dropFirst()), counts: [n]) else { throw CubError("Give positions from the phone's last shot: \(example).") }
         return v
     }
 
@@ -343,7 +342,7 @@ final class Phone {
         return CGPoint(x: (CGFloat(x) / shot.scale).rounded(), y: (CGFloat(y) / shot.scale).rounded())
     }
 
-    private func fmt(_ v: Double) -> String { v == v.rounded() ? String(Int(v)) : String(v) }
+    private func fmt(_ v: Double) -> String { Numbers.format(v) }
 
     // MARK: Plumbing
 

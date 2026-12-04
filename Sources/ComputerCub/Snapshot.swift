@@ -63,7 +63,11 @@ enum Snapshot {
         // Rows of web trees (Slack's sidebar) listed so far, and the note that says how many
         // more there were, so a sidebar of 100 channels doesn't swamp every snap.
         private var webTreeRows = 0
-        private var moreTreeRows = 0, moreNote: Int?
+        private var moreTreeRows = 0, moreNote: (line: Int, hint: String)?
+        // How to see what a "… N more" line leaves out, said on the first one only: a
+        // window with several long lists repeated it on every one.
+        private var hint = " (snap --all shows them, --find <text> searches)"
+        private func takeHint() -> String { defer { hint = "" }; return hint }
         // The menus and popovers the walk went through: whether a menu on screen was listed,
         // and so a popover found by hit-testing isn't listed twice.
         var floating: [AXUIElement] = []
@@ -129,8 +133,8 @@ enum Snapshot {
                     webTreeRows += 1
                     if webTreeRows > Snapshot.maxRows {
                         moreTreeRows += 1
-                        let note = "… \(moreTreeRows) more rows (snap --all shows them, --find <text> searches)"
-                        if let i = moreNote { lines[i] = note } else { moreNote = lines.count; lines.append(note) }
+                        if moreNote == nil { moreNote = (lines.count, takeHint()); lines.append("") }
+                        if let (i, hint) = moreNote { lines[i] = "… \(moreTreeRows) more rows" + hint }
                         return
                     }
                 }
@@ -155,7 +159,7 @@ enum Snapshot {
             let listy = !inWeb && !all && (role == "AXOutline" || role == "AXTable" || role == "AXList")
             for (i, k) in kids.enumerated() {
                 if listy && i >= Snapshot.maxRows {
-                    lines.append("… \(kids.count - i) more (snap --all shows them, --find <text> searches)")
+                    lines.append("… \(kids.count - i) more" + takeHint())
                     return
                 }
                 walk(k, depth: depth + 1, inWeb: inWeb, row: row, inDialog: inDialog)
@@ -378,19 +382,5 @@ enum Snapshot {
             out += w.lines[before...]
         }
         return out
-    }
-
-    // The cheaper of a diff against the last look and the full list, as in BrowserBear.
-    static func diff(_ before: [String]?, _ after: [String]) -> (full: Bool, text: String) {
-        guard let before else { return (true, after.joined(separator: "\n")) }
-        let was = Set(before), now = Set(after)
-        let added = after.filter { !was.contains($0) }
-        let removed = before.filter { !now.contains($0) }
-        if added.isEmpty && removed.isEmpty { return (false, "(no change)") }
-        let text = (removed.map { "- \($0)" } + added.map { "+ \($0)" }).joined(separator: "\n")
-        let whole = after.joined(separator: "\n")
-        // A navigation changes nearly everything; then the plain list is shorter.
-        if text.count >= whole.count { return (true, whole) }
-        return (false, "\(text)\n(\(after.count - added.count) unchanged)")
     }
 }

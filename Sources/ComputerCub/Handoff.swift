@@ -1,4 +1,5 @@
 import AppKit
+import ComputerCubCore
 
 // The first name of whoever is signed in to the Mac: "Over to you, Mike".
 let userName = NSFullUserName().split(separator: " ").first.map(String.init) ?? "you"
@@ -9,22 +10,21 @@ let userName = NSFullUserName().split(separator: " ").first.map(String.init) ?? 
 final class Handoffs: NSObject {
     static let shared = Handoffs()
 
-    private final class Entry {
-        var panel: NSPanel?
-        var finished = false
-    }
-    private var entries: [CGWindowID: Entry] = [:]
+    // Behind the lock.
+    private var ledger = HandoffLedger<CGWindowID>()
     private let lock = NSLock()
-
     // Main thread only.
-    func show(window id: CGWindowID, message: String, near frame: CGRect?) {
+    private var panels: [CGWindowID: NSPanel] = [:]
+
+    // Main thread only. What it did: see HandoffLedger.
+    func show(window id: CGWindowID, message: String, near frame: CGRect?) -> HandoffLedger<CGWindowID>.Step {
         lock.lock()
-        if let e = entries[id], !e.finished, let panel = e.panel {
-            lock.unlock()
-            panel.orderFrontRegardless()
-            return
-        }
+        let step = ledger.ask(id, now: Date())
         lock.unlock()
+        guard step == .show else {
+            if step == .alreadyUp { panels[id]?.orderFrontRegardless() }
+            return step
+        }
 
         let title = NSTextField(labelWithString: "Over to you, \(userName)")
         title.font = .boldSystemFont(ofSize: 15)
@@ -63,20 +63,17 @@ final class Handoffs: NSObject {
         panel.orderFrontRegardless()
         NSSound(named: "Glass")?.play()
 
-        let e = Entry()
-        e.panel = panel
-        lock.lock()
-        entries[id] = e
-        lock.unlock()
+        panels[id]?.close()
+        panels[id] = panel
+        return step
     }
 
     @objc private func done(_ sender: NSButton) {
         let id = CGWindowID(sender.tag)
         lock.lock()
-        let e = entries[id]
-        e?.finished = true
+        ledger.done(id, now: Date())
         lock.unlock()
-        e?.panel?.close()
+        panels.removeValue(forKey: id)?.close()
     }
 
     // Any thread but main. True once Mike clicks Done.
@@ -84,7 +81,7 @@ final class Handoffs: NSObject {
         let end = Date().addingTimeInterval(timeout)
         while Date() < end {
             lock.lock()
-            let finished = entries[id]?.finished ?? true
+            let finished = ledger.finished(id)
             lock.unlock()
             if finished { return true }
             usleep(250_000)

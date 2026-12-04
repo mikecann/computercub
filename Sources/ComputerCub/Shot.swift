@@ -42,6 +42,7 @@ enum Shot {
         let done = DispatchSemaphore(value: 0)
         let id = win.id
         let shrink = crop == nil
+        let maxSide = Swift.max(200, maxSide)  // as the phone's: 0 or less made an empty capture
         let extra = Set(overlays.map(\.id))
         // Where the picture's top-left is on screen, for cropping to an element.
         var origin = win.el.frame?.origin ?? .zero
@@ -92,8 +93,7 @@ enum Shot {
         let wf = win.el.frame ?? .null
         let s = wf.width > 0 ? CGFloat(image.width) / (overlays.isEmpty ? wf.width : area.width) : 0
         var corner = origin
-        if let crop, s > 0 {
-            let r = CGRect(x: (crop.minX - origin.x) * s, y: (crop.minY - origin.y) * s, width: crop.width * s, height: crop.height * s).integral
+        if let crop, s > 0, let r = ShotMap.crop(crop, origin: origin, scale: s, picture: CGSize(width: image.width, height: image.height)) {
             if let c = image.cropping(to: r) {
                 image = c
                 corner = CGPoint(x: origin.x + r.minX / s, y: origin.y + r.minY / s)
@@ -157,11 +157,6 @@ enum Shot {
         return drew ? px : nil
     }
 
-    // See PictureChange.
-    static func moved(_ a: [UInt8], _ b: [UInt8], width: Int = 64, part: CGRect? = nil) -> Bool {
-        PictureChange.moved(a, b, width: width, part: part)
-    }
-
     // Screenshots and long reads can hold anything that was on screen, so they don't
     // hang around: an hour, or `computercub clean` for right now.
     static func sweep(olderThan age: TimeInterval = 3600) {
@@ -179,9 +174,10 @@ enum Shot {
         String(s.lowercased().map { $0.isLetter || $0.isNumber ? $0 : "-" })
     }
 
-    static func stamp() -> String {
+    private static let stamper: DateFormatter = {
         let f = DateFormatter()
         f.dateFormat = "HHmmss-SSS"
-        return f.string(from: Date())
-    }
+        return f
+    }()
+    static func stamp() -> String { stamper.string(from: Date()) }
 }

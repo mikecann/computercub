@@ -9,10 +9,15 @@ public enum PictureChange {
         guard a.count == b.count, !a.isEmpty, width > 0 else { return a != b }
         var idx = Array(a.indices)
         if let part {
-            let height = a.count / width
-            let x0 = max(0, Int(part.minX * Double(width))), x1 = min(width, max(x0 + 1, Int((part.maxX * Double(width)).rounded(.up))))
-            let y0 = max(0, Int(part.minY * Double(height))), y1 = min(height, max(y0 + 1, Int((part.maxY * Double(height)).rounded(.up))))
-            let spot = x0 < x1 && y0 < y1 ? (y0..<y1).flatMap { y in (x0..<x1).map { y * width + $0 } } : []
+            // Clamped to the picture first: a rect off it, inverted or not a number
+            // (AX frames can be anything) used to trap converting to Int.
+            func span(_ lo: CGFloat, _ hi: CGFloat, _ n: Int) -> Range<Int> {
+                func at(_ f: CGFloat) -> CGFloat { f.isNaN ? 0 : min(max(f, 0), 1) * CGFloat(n) }
+                let start = Int(at(lo))
+                return start..<min(n, max(start + 1, Int(at(hi).rounded(.up))))
+            }
+            let xs = span(part.minX, part.maxX, width), ys = span(part.minY, part.maxY, a.count / width)
+            let spot = ys.flatMap { y in xs.map { y * width + $0 } }
             if !spot.isEmpty { idx = spot }
         }
         let changed = idx.filter { abs(Int(a[$0]) - Int(b[$0])) > 24 }.count

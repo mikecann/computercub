@@ -24,6 +24,8 @@ public enum AppMatch: Equatable {
 
     public static func pick(_ query: String, in apps: [AppCandidate]) -> AppMatch {
         let q = query.lowercased()
+        // An empty name (an unset shell variable) means no app, not every app.
+        guard !q.isEmpty else { return .none }
         let name = { (i: Int) in apps[i].name.lowercased() }
         func exact(_ i: Int) -> Bool {
             let a = apps[i]
@@ -40,8 +42,9 @@ public enum AppMatch: Equatable {
             let hits = tier.filter(partial)
             if hits.count == 1 { return .one(hits[0]) }
             // "Chrome" means Google Chrome, not Google Chrome for Testing: the shortest name
-            // wins when it starts every other one.
-            if let shortest = hits.min(by: { name($0).count < name($1).count }),
+            // wins when it starts every other one. A nameless app starts every name, so
+            // it never wins this way.
+            if let shortest = hits.min(by: { name($0).count < name($1).count }), !name(shortest).isEmpty,
                hits.allSatisfy({ name($0).hasPrefix(name(shortest)) }) {
                 return .one(shortest)
             }

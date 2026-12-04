@@ -29,6 +29,18 @@ public struct ShotMap {
         p.x >= 0 && p.y >= 0 && p.x < windowSize.width && p.y < windowSize.height
     }
 
+    // The pixels of a picture to keep for an element's shot: the element's frame (screen
+    // points) from the picture's top-left `origin`, at `scale`, trimmed to the picture.
+    // CGImage.cropping trims too, and until 4 Dec 2026 the map was made from the untrimmed
+    // rect, so a shot of an element running off the window's top put every later click
+    // that far below where the agent aimed. nil when nothing of it is in the picture.
+    public static func crop(_ element: CGRect, origin: CGPoint, scale: CGFloat, picture: CGSize) -> CGRect? {
+        let r = CGRect(x: (element.minX - origin.x) * scale, y: (element.minY - origin.y) * scale,
+                       width: element.width * scale, height: element.height * scale).integral
+            .intersection(CGRect(origin: .zero, size: picture))
+        return r.isNull || r.isEmpty ? nil : r
+    }
+
     // A resize moves everything in the picture, though a move doesn't: points are relative
     // to the window. Within a point, as AX frames can come back fractional.
     public func stale(windowSize now: CGSize) -> Bool {
