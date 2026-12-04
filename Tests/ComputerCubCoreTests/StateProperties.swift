@@ -56,7 +56,7 @@ final class ShotMapProperties: XCTestCase {
     func testPixelsMapBackAndForth() {
         forAll(zip(map, G.double(-100...5000), G.double(-100...5000))) { m, x, y in
             let p = m.point(x: x, y: y)
-            let back = ((p.x - m.origin.x) * m.scale, (p.y - m.origin.y) * m.scale)
+            let back = ((p.x - m.origin.x) * m.scale.width, (p.y - m.origin.y) * m.scale.height)
             guard abs(back.0 - x) < 1e-6 * max(1, abs(x)), abs(back.1 - y) < 1e-6 * max(1, abs(y)) else { return "\(p) doesn't map back" }
             // Moving right or down in the picture moves right or down in the window.
             let q = m.point(x: x + 1, y: y + 1)

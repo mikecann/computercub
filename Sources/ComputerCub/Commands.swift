@@ -508,9 +508,8 @@ final class Commands {
         guard map.inPicture(x: x, y: y) else {
             throw CubError("\(fmt(x)),\(fmt(y)) is outside the last shot, which is \(Int(map.size.width))×\(Int(map.size.height)).")
         }
-        let p = map.point(x: x, y: y)
-        guard map.inWindow(p) else { throw CubError("\(fmt(x)),\(fmt(y)) is over a menu or popover, not the window. Use `computercub snap \(target)` and click its ref.") }
-        return map.clamped(p)
+        guard map.inWindow(x: x, y: y) else { throw CubError("\(fmt(x)),\(fmt(y)) is over a menu or popover, not the window. Use `computercub snap \(target)` and click its ref.") }
+        return map.clamped(map.point(x: x, y: y))
     }
 
     private func fmt(_ v: Double) -> String { Numbers.format(v) }

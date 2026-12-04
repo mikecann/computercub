@@ -18,8 +18,8 @@ final class ShotMapTests: XCTestCase {
         XCTAssertFalse(map.inPicture(x: -1, y: 10))
         XCTAssertTrue(map.inPicture(x: 10, y: 10))
         // In the picture, over an open menu hanging off the window's left edge.
-        XCTAssertFalse(map.inWindow(map.point(x: 10, y: 10)))
-        XCTAssertTrue(map.inWindow(map.point(x: 30, y: 10)))
+        XCTAssertFalse(map.inWindow(x: 10, y: 10))
+        XCTAssertTrue(map.inWindow(x: 30, y: 10))
     }
 
     func testOnlyAResizeMakesAShotStale() {

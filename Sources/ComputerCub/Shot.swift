@@ -37,21 +37,18 @@ enum Shot {
         final class Box: @unchecked Sendable {
             var image: CGImage?
             var error: Error?
+            var composited = false  // the window and its menus, rather than the window alone
         }
         let box = Box()
         let done = DispatchSemaphore(value: 0)
         let id = win.id
         let shrink = crop == nil
         let maxSide = maxSide > 0 ? maxSide : 1600  // 0 or less made an empty capture
-        let extra = Set(overlays.map(\.id))
-        // One read of the window's frame for the whole shot: the area, the overhangs and the
-        // map all come from it. If the window resizes meanwhile, the next click finds the
-        // shot stale; a second read after the capture could pair a new size with old pixels.
+        // One read of the window's frame for the whole shot; the area and map come from it.
+        // With none, there's no map, and no menus either, as they're found around it.
         let frame = win.el.frame ?? .null
-        // Where the picture's top-left is on screen, for cropping to an element.
-        var origin = frame.isNull ? .zero : frame.origin
+        let extra = frame.isNull ? [] : Set(overlays.map(\.id))
         let area = overlays.reduce(frame) { $0.union($1.frame) }
-        if !overlays.isEmpty { origin = area.origin }
         Task.detached {
             do {
                 let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false)
@@ -67,11 +64,12 @@ enum Shot {
                     filter = SCContentFilter(display: display, including: these)
                     cfg.sourceRect = area.offsetBy(dx: -display.frame.minX, dy: -display.frame.minY)
                     cfg.ignoreShadowsDisplay = true
+                    box.composited = true
                 } else {
                     filter = SCContentFilter(desktopIndependentWindow: w)
                 }
                 let scale = CGFloat(filter.pointPixelScale)
-                let rect = extra.isEmpty || display == nil ? filter.contentRect : area
+                let rect = box.composited ? area : filter.contentRect
                 var size = CGSize(width: rect.width * scale, height: rect.height * scale)
                 let long = max(size.width, size.height)
                 // Big captures cost tokens for nothing; 1600 px is plenty to read a window.
@@ -92,17 +90,23 @@ enum Shot {
         if let e = box.error { throw e }
         guard var image = box.image else { throw CubError("The screenshot came back empty.") }
 
-        let s = ShotMap.scale(picture: CGSize(width: image.width, height: image.height), covering: overlays.isEmpty ? frame.size : area.size)
-        var corner = origin
-        if let crop, s > 0, let r = ShotMap.crop(crop, origin: origin, scale: s, picture: CGSize(width: image.width, height: image.height)) {
-            if let c = image.cropping(to: r) {
-                image = c
-                corner = CGPoint(x: origin.x + r.minX / s, y: origin.y + r.minY / s)
-            }
+        // A window that moved or resized meanwhile makes the picture's spots wrong: a
+        // composited shot is of the screen where the window was.
+        if let now = win.el.frame, !frame.isNull,
+           [now.minX - frame.minX, now.minY - frame.minY, now.width - frame.width, now.height - frame.height].contains(where: { abs($0) > 0.5 }) {
+            throw CubError("The window moved or resized while the shot was taken. Take it again.")
         }
-        let map = s > 0 ? ShotMap(origin: CGPoint(x: corner.x - frame.minX, y: corner.y - frame.minY), scale: s,
-                                  size: CGSize(width: image.width, height: image.height), windowSize: frame.size,
-                                  hangsRight: area.maxX > frame.maxX, hangsBelow: area.maxY > frame.maxY) : nil
+        // The picture's top-left on screen, and pixels per point each way.
+        let covered = box.composited ? area : frame
+        let picture = CGSize(width: image.width, height: image.height)
+        let s = ShotMap.scale(picture: picture, covering: covered.size)
+        var corner = covered.isNull ? .zero : covered.origin
+        if let crop, s.width > 0, let r = ShotMap.crop(crop, origin: corner, scale: s, picture: picture), let c = image.cropping(to: r) {
+            image = c
+            corner = CGPoint(x: corner.x + r.minX / s.width, y: corner.y + r.minY / s.height)
+        }
+        let map = s.width > 0 ? ShotMap(origin: CGPoint(x: corner.x - frame.minX, y: corner.y - frame.minY), scale: s,
+                                        size: CGSize(width: image.width, height: image.height), windowSize: frame.size) : nil
 
         sweep()
         try FileManager.default.createDirectory(at: Paths.shots, withIntermediateDirectories: true)
@@ -113,7 +117,7 @@ enum Shot {
         CGImageDestinationAddImage(dest, image, nil)
         guard CGImageDestinationFinalize(dest) else { throw CubError("Couldn't write \(url.path).") }
         let open = overlays.contains { $0.layer >= 101 } ? "an open menu" : "what's open over it"
-        return ("\(url.path) (\(image.width)×\(image.height))" + (overlays.isEmpty ? "" : ", with \(open)"), map)
+        return ("\(url.path) (\(image.width)×\(image.height))" + (box.composited ? ", with \(open)" : ""), map)
     }
 
     // Whether a shot without Screen Recording may ask for a restart to pick it up: see

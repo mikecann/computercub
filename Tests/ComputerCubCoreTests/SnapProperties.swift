@@ -165,23 +165,24 @@ final class ShotCropProperties: XCTestCase {
     func testCropStaysInThePictureAndMapsBack() {
         let rect = zip(G.double(-400...1600), G.double(-400...1600), G.double(0...800), G.double(0...800))
             .map { CGRect(x: $0, y: $1, width: $2, height: $3) }
-        let gen = zip(rect, zip(G.double(-200...200), G.double(-200...200)), G.element([1, 2, 1.5] as [CGFloat]), zip(G.int(1...2400), G.int(1...1600)))
-        forAll(gen) { el, o, scale, pic in
-            let origin = CGPoint(x: o.0, y: o.1), picture = CGSize(width: pic.0, height: pic.1)
+        let scale = G.element([1, 2, 1.5, 0.37, 1.1428] as [CGFloat])
+        let gen = zip(rect, zip(G.double(-200...200), G.double(-200...200)), zip(scale, scale), zip(G.int(1...2400), G.int(1...1600)))
+        forAll(gen) { el, o, sc, pic in
+            let origin = CGPoint(x: o.0, y: o.1), picture = CGSize(width: pic.0, height: pic.1), s = CGSize(width: sc.0, height: sc.1)
             for bad in [CGFloat.nan, .infinity] {
-                if ShotMap.crop(CGRect(x: el.minX, y: el.minY, width: bad, height: el.height), origin: origin, scale: scale, picture: picture) != nil
-                    || ShotMap.crop(el, origin: origin, scale: bad, picture: picture) != nil { return "a non-finite crop wasn't refused" }
+                if ShotMap.crop(CGRect(x: el.minX, y: el.minY, width: bad, height: el.height), origin: origin, scale: s, picture: picture) != nil
+                    || ShotMap.crop(el, origin: origin, scale: CGSize(width: bad, height: 1), picture: picture) != nil { return "a non-finite crop wasn't refused" }
             }
-            guard let r = ShotMap.crop(el, origin: origin, scale: scale, picture: picture) else {
-                let raw = CGRect(x: (el.minX - origin.x) * scale, y: (el.minY - origin.y) * scale, width: el.width * scale, height: el.height * scale).integral
+            guard let r = ShotMap.crop(el, origin: origin, scale: s, picture: picture) else {
+                let raw = CGRect(x: (el.minX - origin.x) * s.width, y: (el.minY - origin.y) * s.height, width: el.width * s.width, height: el.height * s.height).integral
                 return raw.intersection(CGRect(origin: .zero, size: picture)).isEmpty ? nil : "dropped a crop that's in the picture"
             }
             if r.minX < 0 || r.minY < 0 || r.maxX > picture.width || r.maxY > picture.height { return "\(r) leaves the picture" }
             if r.minX != r.minX.rounded() || r.width != r.width.rounded() { return "\(r) isn't whole pixels" }
-            let corner = CGPoint(x: origin.x + r.minX / scale, y: origin.y + r.minY / scale)
-            let insideX = (el.minX - origin.x) * scale >= 0, insideY = (el.minY - origin.y) * scale >= 0
-            if insideX && abs(corner.x - el.minX) > 1 / scale { return "corner x \(corner.x) vs \(el.minX)" }
-            if insideY && abs(corner.y - el.minY) > 1 / scale { return "corner y \(corner.y) vs \(el.minY)" }
+            let corner = CGPoint(x: origin.x + r.minX / s.width, y: origin.y + r.minY / s.height)
+            let insideX = el.minX >= origin.x, insideY = el.minY >= origin.y
+            if insideX && abs(corner.x - el.minX) > 1 / s.width { return "corner x \(corner.x) vs \(el.minX)" }
+            if insideY && abs(corner.y - el.minY) > 1 / s.height { return "corner y \(corner.y) vs \(el.minY)" }
             // Running off the top or left, the kept part starts at the picture's edge.
             if !insideX && r.minX != 0 { return "off the left but starts at \(r.minX)" }
             if !insideY && r.minY != 0 { return "off the top but starts at \(r.minY)" }
@@ -190,98 +191,118 @@ final class ShotCropProperties: XCTestCase {
     }
 }
 
-final class ShotScaleProperties: XCTestCase {
-    // A whole-window shot, sized as Shot.capture sizes it (display scale, shrunk to fit
-    // --max, each side rounded on its own): every pixel of it, edges included, maps into
-    // the window, near where it really is. The bottom row of a default shot of a tall
-    // window used to map past the window and be refused as over a menu.
-    func testEveryPixelOfAWholeWindowShotLandsInTheWindow() {
-        let gen = zip(zip(G.int(40...3000), G.int(40...3000)), G.element([1, 2, 1.5] as [CGFloat]), G.oneOf([G.just(1600), G.int(16...3000)]),
-                      zip(G.double(0...1), G.double(0...1)))
-        forAll(gen) { win, display, maxSide, spot in
-            let window = CGSize(width: win.0, height: win.1)
-            var size = CGSize(width: window.width * display, height: window.height * display)
-            let long = max(size.width, size.height)
-            if long > CGFloat(maxSide) { size = CGSize(width: size.width * CGFloat(maxSide) / long, height: size.height * CGFloat(maxSide) / long) }
-            let picture = CGSize(width: max(1, size.width.rounded()), height: max(1, size.height.rounded()))
-            let s = ShotMap.scale(picture: picture, covering: window)
-            let map = ShotMap(origin: .zero, scale: s, size: picture, windowSize: window)
-            // A pixel anywhere, and the last row and column.
-            for (x, y) in [((picture.width - 1) * spot.0, (picture.height - 1) * spot.1), (picture.width - 1, picture.height - 1), (0, 0)] {
-                guard map.inPicture(x: Double(x), y: Double(y)) else { return "\(x),\(y) not in a \(picture) picture" }
-                let p = map.point(x: Double(x), y: Double(y))
-                guard map.inWindow(p) else { return "\(x),\(y) of \(picture) maps to \(p), outside \(window)" }
-                let c = map.clamped(p)
-                if c.x < 0 || c.y < 0 || c.x >= window.width || c.y >= window.height { return "clamped \(c) outside \(window)" }
-                // Where it really is, per side.
-                let tx = x * window.width / picture.width, ty = y * window.height / picture.height
-                if abs(c.x - tx) > 2 / s + 1 || abs(c.y - ty) > 2 / s + 1 { return "\(x),\(y) lands at \(c), not near \(tx),\(ty)" }
-            }
-            return nil
-        }
-    }
-}
+// A shot as Shot.capture takes it: of the window and any menus hanging off it (`area`, in
+// points), at the display's scale, shrunk to fit --max, each side rounded on its own, and
+// maybe cropped to an element. The truth about each pixel is worked out here from those
+// numbers alone, not from ShotMap, so the map is checked against what the picture shows.
+private struct Taken {
+    let window: CGSize
+    let hang: (left: Int, right: Int, top: Int, below: Int)
+    let picture: CGSize  // the whole capture, in pixels
+    let crop: CGRect  // the pixels kept
+    let map: ShotMap
 
-final class ShotOverhangProperties: XCTestCase {
-    // A shot with a menu hanging off any side of the window, whole or cropped to a strip
-    // of it: a pixel over the menu, even a fraction of a point past the edge, is never
-    // taken for the window, however thin the menu and however the sides rounded.
-    func testAPixelOverAMenuOffTheEdgeIsRefused() {
-        let hang = zip(G.oneOf([G.int(0...3), G.int(0...400)]), G.oneOf([G.int(0...3), G.int(0...400)]))
-        let gen = zip(zip(G.int(100...2000), G.int(100...1500)), zip(hang, hang), zip(G.oneOf([G.just(1600), G.int(16...3000)]), G.element([1, 2] as [CGFloat])),
-                      G.optional(zip(zip(G.double(0...1), G.double(0...1)), zip(G.double(0...1), G.double(0...1)))))
-        forAll(gen) { win, hangs, shot, crop in
-            let (maxSide, display) = shot
+    var area: CGSize {
+        CGSize(width: window.width + CGFloat(hang.left + hang.right), height: window.height + CGFloat(hang.top + hang.below))
+    }
+
+    // Where pixel column or row `i` of the kept picture lies, in window points.
+    func across(_ i: Int) -> (CGFloat, CGFloat) {
+        let w = area.width / picture.width, c = crop.minX + CGFloat(i)
+        return (-CGFloat(hang.left) + c * w, -CGFloat(hang.left) + (c + 1) * w)
+    }
+    func down(_ i: Int) -> (CGFloat, CGFloat) {
+        let h = area.height / picture.height, r = crop.minY + CGFloat(i)
+        return (-CGFloat(hang.top) + r * h, -CGFloat(hang.top) + (r + 1) * h)
+    }
+
+    static let gen: Gen<Taken?> = {
+        let side = G.oneOf([G.int(0...3), G.int(0...400)])
+        let spot = zip(G.double(0...1), G.double(0...1))
+        return zip(zip(G.int(40...3000), G.int(40...3000)), zip(zip(side, side), zip(side, side)),
+                   zip(G.oneOf([G.just(1600), G.int(16...3000)]), G.element([1, 2, 1.5] as [CGFloat]), G.bool),
+                   G.optional(zip(spot, spot))).map { win, hangs, shot, crop in
             let ((left, right), (top, below)) = hangs
+            let (maxSide, display, menus) = shot
             let window = CGSize(width: win.0, height: win.1)
-            let area = CGSize(width: window.width + CGFloat(left + right), height: window.height + CGFloat(top + below))
+            let hang = menus ? (left, right, top, below) : (0, 0, 0, 0)
+            let area = CGSize(width: window.width + CGFloat(hang.0 + hang.1), height: window.height + CGFloat(hang.2 + hang.3))
             var size = CGSize(width: area.width * display, height: area.height * display)
             let long = max(size.width, size.height)
             if long > CGFloat(maxSide) { size = CGSize(width: size.width * CGFloat(maxSide) / long, height: size.height * CGFloat(maxSide) / long) }
             let picture = CGSize(width: max(1, size.width.rounded()), height: max(1, size.height.rounded()))
             let s = ShotMap.scale(picture: picture, covering: area)
-            var origin = CGPoint(x: -CGFloat(left), y: -CGFloat(top)), pixels = picture
-            // An element's shot: a rect anywhere in the area, as Shot.capture crops it.
+            var corner = CGPoint(x: -CGFloat(hang.0), y: -CGFloat(hang.2)), kept = CGRect(origin: .zero, size: picture)
             if let ((x, y), (w, h)) = crop {
-                let el = CGRect(x: origin.x + x * area.width, y: origin.y + y * area.height, width: w * area.width, height: h * area.height)
-                guard let r = ShotMap.crop(el, origin: origin, scale: s, picture: picture) else { return nil }
-                origin = CGPoint(x: origin.x + r.minX / s, y: origin.y + r.minY / s)
-                pixels = r.size
+                let el = CGRect(x: corner.x + x * area.width, y: corner.y + y * area.height, width: w * area.width, height: h * area.height)
+                guard let r = ShotMap.crop(el, origin: corner, scale: s, picture: picture) else { return nil }
+                corner = CGPoint(x: corner.x + r.minX / s.width, y: corner.y + r.minY / s.height)
+                kept = r
             }
-            let map = ShotMap(origin: origin, scale: s, size: pixels, windowSize: window, hangsRight: right > 0, hangsBelow: below > 0)
-            let xs = stride(from: 0.0, to: Double(pixels.width), by: max(1, Double(pixels.width) / 37)) + [Double(pixels.width) - 1]
-            let ys = stride(from: 0.0, to: Double(pixels.height), by: max(1, Double(pixels.height) / 37)) + [Double(pixels.height) - 1]
-            for x in xs { for y in ys {
-                let p = map.point(x: x, y: y)
-                // Any of the pixel over the menu (a shrunk shot's pixel can span the edge).
-                let px = 1 / s
-                let overMenu = p.x < 0 || p.y < 0 || (p.x + px > window.width + 1e-6 && right > 0) || (p.y + px > window.height + 1e-6 && below > 0)
-                if overMenu && map.inWindow(p) { return "pixel \(x),\(y) is over the menu at \(p) but taken for the window" }
+            let map = ShotMap(origin: corner, scale: s, size: kept.size, windowSize: window)
+            return Taken(window: window, hang: (hang.0, hang.1, hang.2, hang.3), picture: picture, crop: kept, map: map)
+        }
+    }()
+}
+
+final class ShotPixelProperties: XCTestCase {
+    // A pixel is taken for the window exactly when all of it shows the window, wherever
+    // in the pixel the agent points: never one that's even partly a menu off any side,
+    // whatever the rounding, --max or crop; never refuses one that's all window.
+    func testAPixelIsTheWindowsExactlyWhenItShowsOnlyTheWindow() {
+        forAll(zip(Taken.gen, zip(G.double(0...1), G.double(0...1)))) { taken, frac in
+            guard let t = taken else { return nil }
+            let cols = Int(t.crop.width), rows = Int(t.crop.height)
+            let xs = Set(stride(from: 0, to: cols, by: max(1, cols / 23)) + [cols - 1])
+            let ys = Set(stride(from: 0, to: rows, by: max(1, rows / 23)) + [rows - 1])
+            for i in xs { for j in ys {
+                let (x0, x1) = t.across(i), (y0, y1) = t.down(j)
+                let x = Double(i) + frac.0 * 0.999, y = Double(j) + frac.1 * 0.999
+                let accepted = t.map.inWindow(x: x, y: y)
+                let menu = x0 < -1e-4 || y0 < -1e-4 || x1 > t.window.width + 1e-4 || y1 > t.window.height + 1e-4
+                let window = x0 > -1e-9 && y0 > -1e-9 && x1 < t.window.width - 1e-9 + 1e-6 && y1 < t.window.height - 1e-9 + 1e-6
+                if accepted && menu { return "pixel \(i),\(j) (\(x0)–\(x1), \(y0)–\(y1)) shows a menu but was taken for the window" }
+                if !accepted && window && !menu { return "pixel \(i),\(j) (\(x0)–\(x1), \(y0)–\(y1)) is all window but was refused" }
+                // And the click lands inside the window, in that pixel.
+                if accepted {
+                    let c = t.map.clamped(t.map.point(x: x, y: y))
+                    if c.x < 0 || c.y < 0 || c.x >= t.window.width || c.y >= t.window.height { return "clamped \(c) outside \(t.window)" }
+                    if c.x < x0 - 0.51 || c.x > x1 + 1e-6 || c.y < y0 - 0.51 || c.y > y1 + 1e-6 { return "pixel \(i),\(j) lands at \(c), not in \(x0)–\(x1), \(y0)–\(y1)" }
+                }
             } }
+            // With no menus, every pixel is the window's, edges included.
+            if t.hang == (0, 0, 0, 0), !(xs.allSatisfy { i in ys.allSatisfy { t.map.inWindow(x: Double(i), y: Double($0)) } }) {
+                return "a whole-window shot refused one of its own pixels"
+            }
             return nil
         }
     }
 
-    // Codex's case (4 Dec 2026): a 400×1400 window with a menu one point off its right. The
-    // default shot is 458×1600, so the menu is barely over a picture pixel, and rounding
-    // made the picture's extent look like the window's own edge.
-    func testAThinMenuOffTheRightIsTheMenus() {
-        let s = ShotMap.scale(picture: CGSize(width: 458, height: 1600), covering: CGSize(width: 401, height: 1400))
-        let map = ShotMap(origin: .zero, scale: s, size: CGSize(width: 458, height: 1600), windowSize: CGSize(width: 400, height: 1400), hangsRight: true)
-        XCTAssertFalse(map.inWindow(map.point(x: 457.5, y: 200)))
-        XCTAssertTrue(map.inWindow(map.point(x: 456, y: 200)))
-        // The same edge with nothing hanging off it keeps its rounding allowance.
-        let plain = ShotMap(origin: .zero, scale: s, size: CGSize(width: 458, height: 1600), windowSize: CGSize(width: 400, height: 1400))
-        XCTAssertTrue(plain.inWindow(CGPoint(x: 400.3125, y: 200)))
-    }
-
-    // Codex's other case: a 401-point window with a popover off its right, shrunk to 100
-    // pixels across, so a pixel is about 5 points. Pixel 80 starts at 400 but is mostly
-    // popover, so it's refused; the pixel before it is all window.
-    func testAShrunkPixelAcrossTheEdgeIsTheMenus() {
-        let s = ShotMap.scale(picture: CGSize(width: 100, height: 120), covering: CGSize(width: 500, height: 600))
-        let map = ShotMap(origin: .zero, scale: s, size: CGSize(width: 100, height: 120), windowSize: CGSize(width: 401, height: 600), hangsRight: true)
-        XCTAssertFalse(map.inWindow(map.point(x: 80, y: 60)))
-        XCTAssertTrue(map.inWindow(map.point(x: 79, y: 60)))
+    // The cases the reviews found (4 Dec 2026), each a pixel that's mostly or partly menu.
+    func testTheReviewsCases() {
+        func map(window: CGSize, area: CGSize, picture: CGSize, left: CGFloat = 0) -> ShotMap {
+            ShotMap(origin: CGPoint(x: -left, y: 0), scale: ShotMap.scale(picture: picture, covering: area), size: picture, windowSize: window)
+        }
+        // A 400×1400 window, a menu a point off its right: a 458×1600 shot. Column 457 is
+        // all menu, 456 straddles the edge, 455 is the window's.
+        let thin = map(window: CGSize(width: 400, height: 1400), area: CGSize(width: 401, height: 1400), picture: CGSize(width: 458, height: 1600))
+        XCTAssertFalse(thin.inWindow(x: 457.5, y: 200))
+        XCTAssertFalse(thin.inWindow(x: 457, y: 200))
+        XCTAssertFalse(thin.inWindow(x: 456, y: 200))
+        XCTAssertTrue(thin.inWindow(x: 455, y: 200))
+        // Shrunk to 100 pixels across a 502-point area, a pixel is 5 points: column 79
+        // reaches past the 401-point window.
+        let shrunk = map(window: CGSize(width: 401, height: 600), area: CGSize(width: 502, height: 600), picture: CGSize(width: 100, height: 120))
+        XCTAssertFalse(shrunk.inWindow(x: 79, y: 60))
+        XCTAssertTrue(shrunk.inWindow(x: 78.9, y: 60))
+        // A menu 4 points off the left: column 0 is mostly menu, even at 0.9.
+        let left = map(window: CGSize(width: 496, height: 600), area: CGSize(width: 500, height: 600), picture: CGSize(width: 100, height: 120), left: 4)
+        XCTAssertFalse(left.inWindow(x: 0.9, y: 60))
+        XCTAssertTrue(left.inWindow(x: 1, y: 60))
+        // A 301-point menu off the left of a 300×1400 window: column 344 starts just
+        // before the window.
+        let wide = map(window: CGSize(width: 300, height: 1400), area: CGSize(width: 601, height: 1400), picture: CGSize(width: 687, height: 1600), left: 301)
+        XCTAssertFalse(wide.inWindow(x: 344, y: 200))
+        XCTAssertTrue(wide.inWindow(x: 345, y: 200))
     }
 }
