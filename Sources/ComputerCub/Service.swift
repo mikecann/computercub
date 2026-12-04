@@ -159,16 +159,18 @@ enum Client {
     }
 
     // Stops the running app and waits for it to go, so the next call starts a fresh one.
-    private static func restart(_ app: URL) {
-        guard !Paths.isDev else { return }
+    // False when it didn't go.
+    private static func restart(_ app: URL) -> Bool {
+        guard !Paths.isDev else { return false }
         // A quit it couldn't deliver stopped nothing, so there's nothing to wait for.
-        if let r = call(["quit"], app: app), !r.ok { return }
+        if let r = call(["quit"], app: app), !r.ok { return false }
         for _ in 0..<40 {
             let fd = connect()
-            if fd < 0 && nothingThere { return }
+            if fd < 0 && nothingThere { return true }
             if fd >= 0 { close(fd) }
             usleep(100_000)
         }
+        return false
     }
 
     private static func finish(_ r: Reply) -> Int32 {

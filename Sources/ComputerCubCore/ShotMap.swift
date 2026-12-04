@@ -25,11 +25,15 @@ public struct ShotMap {
         x >= 0 && y >= 0 && CGFloat(x) < size.width && CGFloat(y) < size.height
     }
 
-    // Within a picture pixel of the window counts: the picture's sides are whole pixels,
-    // so its last row can reach a fraction of a point past the window's edge.
+    // In the window. At a right or bottom edge where the picture ends too, a picture pixel
+    // past it counts: the picture's sides are whole pixels, so its last row can reach a
+    // fraction of a point past the window. Not where the picture goes on past the window
+    // (a menu hanging off it): those pixels are the menu's.
     public func inWindow(_ p: CGPoint) -> Bool {
         let px = 1 / scale
-        return p.x >= -px && p.y >= -px && p.x < windowSize.width + px && p.y < windowSize.height + px
+        let right = windowSize.width + (origin.x + size.width / scale < windowSize.width + px ? px : 0)
+        let bottom = windowSize.height + (origin.y + size.height / scale < windowSize.height + px ? px : 0)
+        return p.x >= 0 && p.y >= 0 && p.x < right && p.y < bottom
     }
 
     // A point inWindow allows, kept just inside the window.

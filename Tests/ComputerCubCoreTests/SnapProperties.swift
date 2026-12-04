@@ -221,3 +221,30 @@ final class ShotScaleProperties: XCTestCase {
         }
     }
 }
+
+final class ShotOverhangProperties: XCTestCase {
+    // A shot with a menu hanging off the window's left or right (its picture starts before
+    // the window or ends after it): a pixel over the menu, even one pixel off the edge, is
+    // never taken for the window, once the menu is at least a picture pixel wide.
+    func testAPixelOverAMenuOffTheEdgeIsRefused() {
+        let gen = zip(zip(G.int(100...2000), G.int(100...1500)), zip(G.int(0...400), G.int(0...400)), G.oneOf([G.just(1600), G.int(16...3000)]), G.element([1, 2] as [CGFloat]))
+        forAll(gen) { win, hang, maxSide, display in
+            let window = CGSize(width: win.0, height: win.1)
+            let area = CGSize(width: window.width + CGFloat(hang.0 + hang.1), height: window.height)
+            var size = CGSize(width: area.width * display, height: area.height * display)
+            let long = max(size.width, size.height)
+            if long > CGFloat(maxSide) { size = CGSize(width: size.width * CGFloat(maxSide) / long, height: size.height * CGFloat(maxSide) / long) }
+            let picture = CGSize(width: max(1, size.width.rounded()), height: max(1, size.height.rounded()))
+            let s = ShotMap.scale(picture: picture, covering: area)
+            let map = ShotMap(origin: CGPoint(x: -CGFloat(hang.0), y: 0), scale: s, size: picture, windowSize: window)
+            for x in stride(from: 0.0, to: Double(picture.width), by: max(1, Double(picture.width) / 97)) + [Double(picture.width) - 1] {
+                let p = map.point(x: x, y: 0)
+                // A menu narrower than a picture pixel can't be told from the window's edge.
+                let px = 1 / s
+                let overMenu = (p.x < 0 && CGFloat(hang.0) >= px) || (p.x >= window.width && CGFloat(hang.1) >= px)
+                if overMenu && map.inWindow(p) { return "pixel \(x) is over the menu at \(p.x) but taken for the window" }
+            }
+            return nil
+        }
+    }
+}

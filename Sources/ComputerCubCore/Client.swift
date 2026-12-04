@@ -32,7 +32,7 @@ public enum ClientSession {
         app: URL?,
         call: ([String], URL?) -> ClientReply?,
         local: ([String]) -> ClientReply,
-        restart: (URL) -> Void
+        restart: (URL) -> Bool
     ) -> ClientReply? {
         if request.isLocal { return local(request.command) }
         // An app path must never enable launch or restart in a private session.
@@ -40,7 +40,9 @@ public enum ClientSession {
         guard let app else { return local(request.command) }
         guard var reply = call(request.command, app) else { return nil }
         if !reply.ok && reply.restart {
-            restart(app)
+            // Only replayed once the old one has gone: to the same process it would just
+            // ask again, and the reply asking is the more useful thing to show.
+            guard restart(app) else { return reply }
             guard let again = call(request.command, app) else { return nil }
             reply = again
         }

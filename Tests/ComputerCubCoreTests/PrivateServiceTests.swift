@@ -24,7 +24,7 @@ final class PrivateServiceTests: XCTestCase {
                 }, local: { args in
                     self.localCalls.append(args)
                     return ClientReply(ok: true, out: "local")
-                }, restart: { app in self.restarts.append(app) }
+                }, restart: { app in self.restarts.append(app); return true }
             )
         }
     }

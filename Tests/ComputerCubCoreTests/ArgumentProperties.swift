@@ -106,15 +106,16 @@ final class ClientSessionProperties: XCTestCase {
     // Every routing case: private or not, with or without an app, any reply sequence.
     func testRoutingNeverBreaksThePrivateOrRestartRules() {
         let reply = G.optional(zip(G.bool, G.bool).map { ClientReply(ok: $0, out: "r", restart: $1) })
-        let gen = zip(G.array(anyText, max: 4), G.bool, G.bool, G.array(reply, max: 3))
+        let gen = zip(zip(G.array(anyText, max: 4), G.bool), G.bool, G.bool, G.array(reply, max: 3))
         let app = URL(fileURLWithPath: "/fixtures/ComputerCub.app")
-        forAll(gen) { argv, isPrivate, hasApp, replies in
+        forAll(gen) { first, isPrivate, hasApp, replies in
+            let (argv, restarted) = first
             var t = Trace(), queue = replies
             let out = ClientSession.run(
                 ClientArguments(argv), isPrivate: isPrivate, app: hasApp ? app : nil,
                 call: { a, u in t.calls.append((a, u)); return queue.isEmpty ? nil : queue.removeFirst() },
                 local: { t.local.append($0); return ClientReply(ok: true, out: "local") },
-                restart: { _ in t.restarts += 1 })
+                restart: { _ in t.restarts += 1; return restarted })
             let command = ClientArguments(argv).command
             if argv.first == "--local" {
                 return t.local == [command] && t.calls.isEmpty && t.restarts == 0 ? nil : "--local didn't stay local"
@@ -127,7 +128,9 @@ final class ClientSessionProperties: XCTestCase {
             }
             if t.restarts > 1 || t.calls.count > 2 { return "restarted more than once" }
             if !hasApp { return t.local == [command] && t.calls.isEmpty ? nil : "unbundled didn't run locally" }
-            if t.calls.count == 2 && t.restarts != 1 { return "retried without a restart" }
+            if t.calls.count == 2 && (t.restarts != 1 || !restarted) { return "retried without a restart" }
+            // A restart that didn't happen isn't replayed: the reply asking for it stands.
+            if t.restarts == 1 && !restarted && (t.calls.count != 1 || out?.restart != true) { return "replayed after a failed restart" }
             // A reply is only ever the last one the service gave.
             if let out, t.calls.count == 2, let second = replies.dropFirst().first ?? nil, out.out != second.out { return "wrong reply" }
             if out == nil && (replies.first ?? nil) != nil && t.calls.count == 1 { return "lost the reply" }
