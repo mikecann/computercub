@@ -97,7 +97,7 @@ enum Shot {
 
         // A window that resized meanwhile makes the picture's spots wrong. So does one that
         // moved, for a composited shot: that's of the screen where the window was.
-        if !frame.isNull, box.composited != nil ? win.el.frame != frame : win.el.frame.map({ $0.size != frame.size }) == true {
+        if !frame.isNull, box.composited != nil ? win.el.frame != frame : win.el.frame?.size != frame.size {
             throw CubError("The window moved or resized while the shot was taken. Take it again.")
         }
         // The picture's top-left on screen, and pixels per point each way.
