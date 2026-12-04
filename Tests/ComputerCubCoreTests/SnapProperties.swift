@@ -253,7 +253,9 @@ final class ShotOverhangProperties: XCTestCase {
             let ys = stride(from: 0.0, to: Double(pixels.height), by: max(1, Double(pixels.height) / 37)) + [Double(pixels.height) - 1]
             for x in xs { for y in ys {
                 let p = map.point(x: x, y: y)
-                let overMenu = p.x < 0 || p.y < 0 || (p.x >= window.width && right > 0) || (p.y >= window.height && below > 0)
+                // Any of the pixel over the menu (a shrunk shot's pixel can span the edge).
+                let px = 1 / s
+                let overMenu = p.x < 0 || p.y < 0 || (p.x + px > window.width + 1e-6 && right > 0) || (p.y + px > window.height + 1e-6 && below > 0)
                 if overMenu && map.inWindow(p) { return "pixel \(x),\(y) is over the menu at \(p) but taken for the window" }
             } }
             return nil
@@ -271,5 +273,15 @@ final class ShotOverhangProperties: XCTestCase {
         // The same edge with nothing hanging off it keeps its rounding allowance.
         let plain = ShotMap(origin: .zero, scale: s, size: CGSize(width: 458, height: 1600), windowSize: CGSize(width: 400, height: 1400))
         XCTAssertTrue(plain.inWindow(CGPoint(x: 400.3125, y: 200)))
+    }
+
+    // Codex's other case: a 401-point window with a popover off its right, shrunk to 100
+    // pixels across, so a pixel is about 5 points. Pixel 80 starts at 400 but is mostly
+    // popover, so it's refused; the pixel before it is all window.
+    func testAShrunkPixelAcrossTheEdgeIsTheMenus() {
+        let s = ShotMap.scale(picture: CGSize(width: 100, height: 120), covering: CGSize(width: 500, height: 600))
+        let map = ShotMap(origin: .zero, scale: s, size: CGSize(width: 100, height: 120), windowSize: CGSize(width: 401, height: 600), hangsRight: true)
+        XCTAssertFalse(map.inWindow(map.point(x: 80, y: 60)))
+        XCTAssertTrue(map.inWindow(map.point(x: 79, y: 60)))
     }
 }

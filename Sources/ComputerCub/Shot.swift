@@ -44,9 +44,12 @@ enum Shot {
         let shrink = crop == nil
         let maxSide = maxSide > 0 ? maxSide : 1600  // 0 or less made an empty capture
         let extra = Set(overlays.map(\.id))
-        // Where the picture's top-left is on screen, for cropping to an element.
+        // One read of the window's frame for the whole shot: the area, the overhangs and the
+        // map all come from it. If the window resizes meanwhile, the next click finds the
+        // shot stale; a second read after the capture could pair a new size with old pixels.
         let frame = win.el.frame ?? .null
-        var origin = win.el.frame?.origin ?? .zero
+        // Where the picture's top-left is on screen, for cropping to an element.
+        var origin = frame.isNull ? .zero : frame.origin
         let area = overlays.reduce(frame) { $0.union($1.frame) }
         if !overlays.isEmpty { origin = area.origin }
         Task.detached {
@@ -89,10 +92,7 @@ enum Shot {
         if let e = box.error { throw e }
         guard var image = box.image else { throw CubError("The screenshot came back empty.") }
 
-        // The window's frame now, in case the capture took a moment. Its size is what a
-        // later click checks against.
-        let wf = win.el.frame ?? .null
-        let s = ShotMap.scale(picture: CGSize(width: image.width, height: image.height), covering: overlays.isEmpty ? wf.size : area.size)
+        let s = ShotMap.scale(picture: CGSize(width: image.width, height: image.height), covering: overlays.isEmpty ? frame.size : area.size)
         var corner = origin
         if let crop, s > 0, let r = ShotMap.crop(crop, origin: origin, scale: s, picture: CGSize(width: image.width, height: image.height)) {
             if let c = image.cropping(to: r) {
@@ -100,8 +100,8 @@ enum Shot {
                 corner = CGPoint(x: origin.x + r.minX / s, y: origin.y + r.minY / s)
             }
         }
-        let map = s > 0 ? ShotMap(origin: CGPoint(x: corner.x - wf.minX, y: corner.y - wf.minY), scale: s,
-                                  size: CGSize(width: image.width, height: image.height), windowSize: wf.size,
+        let map = s > 0 ? ShotMap(origin: CGPoint(x: corner.x - frame.minX, y: corner.y - frame.minY), scale: s,
+                                  size: CGSize(width: image.width, height: image.height), windowSize: frame.size,
                                   hangsRight: area.maxX > frame.maxX, hangsBelow: area.maxY > frame.maxY) : nil
 
         sweep()

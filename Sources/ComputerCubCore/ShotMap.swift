@@ -40,9 +40,12 @@ public struct ShotMap {
     // on the window under it.
     public func inWindow(_ p: CGPoint) -> Bool {
         let px = 1 / scale
-        let right = windowSize.width + (hangsRight ? 0 : px)
-        let bottom = windowSize.height + (hangsBelow ? 0 : px)
-        return p.x >= 0 && p.y >= 0 && p.x < right && p.y < bottom
+        func within(_ v: CGFloat, _ side: CGFloat, hangs: Bool) -> Bool {
+            // Next to a menu the whole pixel has to be the window's: a shrunk shot's pixel
+            // can span the edge, and then it's mostly menu.
+            v >= 0 && (hangs ? v + px <= side + 1e-6 : v < side + px)
+        }
+        return within(p.x, windowSize.width, hangs: hangsRight) && within(p.y, windowSize.height, hangs: hangsBelow)
     }
 
     // A point inWindow allows, kept just inside the window.
