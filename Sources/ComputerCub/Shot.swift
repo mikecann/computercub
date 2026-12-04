@@ -114,11 +114,14 @@ enum Shot {
             image = c
             corner = CGPoint(x: corner.x + r.minX / s.width, y: corner.y + r.minY / s.height)
         }
-        // What floats over the window in the picture (popovers and menus, above the
-        // window's own layer), which a click mustn't go through. Not same-layer windows:
-        // apps keep invisible helpers there.
-        let layer = (CGWindowListCopyWindowInfo([.optionIncludingWindow], win.id) as? [[String: Any]])?.first?[kCGWindowLayer as String] as? Int ?? 0
-        let floating = box.composited == nil ? [] : overlays.filter { $0.layer > layer }.map { $0.frame.offsetBy(dx: -frame.minX, dy: -frame.minY) }
+        // What the picture shows in front of the window (its popovers and menus, on any
+        // layer), which a click mustn't go through: it'd reach the window, not them. The
+        // window list runs front to back.
+        let order = (CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] ?? [])
+            .compactMap { $0[kCGWindowNumber as String] as? Int }.map(CGWindowID.init)
+        let mine = order.firstIndex(of: win.id) ?? order.count
+        let floating = box.composited == nil ? [] : overlays.filter { o in order.firstIndex(of: o.id).map { $0 < mine } ?? false }
+            .map { $0.frame.offsetBy(dx: -frame.minX, dy: -frame.minY) }
         let map = s.width > 0 ? ShotMap(origin: CGPoint(x: corner.x - frame.minX, y: corner.y - frame.minY), scale: s,
                                         size: CGSize(width: image.width, height: image.height), windowSize: frame.size, covered: floating) : nil
 

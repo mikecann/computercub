@@ -236,6 +236,28 @@ enum Agent {
 
     static func current() -> String? { caller()?.name }
 
+    // Who's asking, for keeping each caller's shots and diffs apart, when it's no agent we
+    // know: the nearest ancestor that isn't a shell or a wrapper around the command, such
+    // as the terminal or the tool running it. Without one, every such caller shared one
+    // shot of a window, and one's element shot moved another's clicks.
+    static func session() -> pid_t {
+        if let me = caller() { return me.pid }
+        let wrappers: Set<String> = ["sh", "bash", "zsh", "dash", "fish", "env", "timeout", "nice", "taskpolicy", "xargs", "sudo", "login", "script", "nohup", "time"]
+        var pid = getppid()
+        for _ in 0..<16 where pid > 1 {
+            var buf = [CChar](repeating: 0, count: 4096)
+            guard proc_pidpath(pid, &buf, UInt32(buf.count)) > 0 else { break }
+            let name = String(cString: buf).split(separator: "/").last.map(String.init) ?? ""
+            if !wrappers.contains(name.trimmingCharacters(in: CharacterSet(charactersIn: "-"))) { return pid }
+            var info = kinfo_proc()
+            var size = MemoryLayout<kinfo_proc>.size
+            var mib = [CTL_KERN, KERN_PROC, KERN_PROC_PID, pid]
+            guard sysctl(&mib, 4, &info, &size, nil, 0) == 0, size > 0 else { break }
+            pid = info.kp_eproc.e_ppid
+        }
+        return getppid()
+    }
+
     // The agent's own process as well as its name: each agent session (a Threadbear thread,
     // a terminal) is its own process, so its pid tells two sessions of the same agent apart.
     static func caller() -> (name: String, pid: pid_t)? {

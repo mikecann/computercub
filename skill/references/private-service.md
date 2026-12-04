@@ -118,7 +118,10 @@ existing private socket as the default for this recipe, even when a newer client
 printf '%s\n' '{"args":["doctor"]}' | /usr/bin/nc -w 5 -U "$cub_home/computercub.sock"
 ```
 
-The response is one JSON line with `ok`, `out` and `restart`. Require a complete valid reply;
+The response is one JSON line with `ok`, `out` and `restart`. Callers that share a home and
+use positions from shots (`shot`, then `click <window> x y`) should each add a `"session"`
+number of their own (such as their process id) to every request: shots and diffs are kept per
+session, and requests without one share them. Require a complete valid reply;
 `nc` succeeding only proves transport, and `doctor` can return `ok: true` with permissions
 off. Confirm that `Running from:` names the copied app and recorded PID, `Accessibility: on`,
 and `Screen: unlocked`. Require `Screen Recording: on` before any screenshot. If a required

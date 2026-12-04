@@ -101,22 +101,24 @@ enum Service {
         guard let line = Wire.readLine(c),
               let req = try? JSONSerialization.jsonObject(with: line) as? [String: Any],
               let args = req["args"] as? [String] else { return }
-        Thread.current.threadDictionary[callerKey] = c
+        let hooks = AfterReply()
+        Thread.current.threadDictionary[AfterReply.key] = hooks
         let reply = Commands.shared.run(args, agent: req["agent"] as? String, session: (req["session"] as? NSNumber)?.int32Value)
-        Wire.send(c, ["ok": reply.ok, "out": reply.out, "restart": reply.restart])
+        if Wire.send(c, ["ok": reply.ok, "out": reply.out, "restart": reply.restart]) { hooks.run() }
     }
 
-    private static let callerKey = "computercub.caller"
+    // Runs `then` once this request's reply has been sent, or now outside a socket request.
+    // Not if the caller has gone by then: what the reply says (a handoff done) isn't
+    // taken as known.
+    static func afterReply(_ then: @escaping () -> Void) {
+        guard let hooks = Thread.current.threadDictionary[AfterReply.key] as? AfterReply else { return then() }
+        hooks.list.append(then)
+    }
 
-    // Whether the client this thread is answering has hung up (its command runner gave up
-    // on a long wait, say). A client sends nothing after its request, so anything to read
-    // now is the end of the connection. False outside a socket request.
-    static func callerGone() -> Bool {
-        guard let c = Thread.current.threadDictionary[callerKey] as? Int32 else { return false }
-        var p = pollfd(fd: c, events: Int16(POLLIN), revents: 0)
-        guard poll(&p, 1, 0) > 0 else { return false }
-        var b: UInt8 = 0
-        return recv(c, &b, 1, MSG_PEEK | MSG_DONTWAIT) <= 0 || p.revents & Int16(POLLHUP) != 0
+    private final class AfterReply {
+        static let key = "computercub.afterReply"
+        var list: [() -> Void] = []
+        func run() { list.forEach { $0() } }
     }
 }
 
@@ -171,9 +173,10 @@ enum Client {
         var on: Int32 = 1
         setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &on, socklen_t(MemoryLayout<Int32>.size))
         var req: [String: Any] = ["args": args]
-        if let me = Agent.caller() { req["agent"] = me.name; req["session"] = Int(me.pid) }
+        req["session"] = Int(Agent.session())
+        if let me = Agent.caller() { req["agent"] = me.name }
         Wire.send(fd, req)
-        guard let line = Wire.readLine(fd, seconds: nil),
+        guard let line = Wire.readLine(fd, most: nil, seconds: nil),
               let reply = try? JSONSerialization.jsonObject(with: line) as? [String: Any] else {
             // Almost always the app being stopped mid-command, by a reinstall or `computercub quit`.
             let message = Paths.isDev
@@ -251,40 +254,42 @@ enum Client {
 }
 
 enum Wire {
-    static func send(_ fd: Int32, _ obj: [String: Any]) {
-        guard var data = try? JSONSerialization.data(withJSONObject: obj) else { return }
+    // Whether it all went.
+    @discardableResult
+    static func send(_ fd: Int32, _ obj: [String: Any]) -> Bool {
+        guard var data = try? JSONSerialization.data(withJSONObject: obj) else { return false }
         data.append(0x0a)
-        data.withUnsafeBytes { raw in
+        return data.withUnsafeBytes { raw in
             var off = 0
             while off < raw.count {
                 let n = write(fd, raw.baseAddress! + off, raw.count - off)
                 if n < 0 && errno == EINTR { continue }
-                if n <= 0 { return }
+                if n <= 0 { return false }
                 off += n
             }
+            return true
         }
     }
 
     // One whole line, or nil: without its newline (EOF or the read timeout) a request or
     // reply may be cut short, and a cut one mustn't run or be believed. Nor one that runs
     // past `most` bytes or `seconds`: the read timeout is per read, so a line trickling in
-    // could otherwise hold a thread and grow for good. A client's `seconds` is nil: it
-    // waits as long as the command takes (a handoff's --wait).
-    static func readLine(_ fd: Int32, most: Int = 16 << 20, seconds: TimeInterval? = 120) -> Data? {
+    // could otherwise hold a thread and grow for good. A client reading a reply passes nil
+    // for both: a reply is as long as it is, and takes as long as the command does (a
+    // handoff's --wait).
+    static func readLine(_ fd: Int32, most: Int? = 16 << 20, seconds: TimeInterval? = 120) -> Data? {
         var data = Data()
         var buf = [UInt8](repeating: 0, count: 65536)
         let end = seconds.map { Date().addingTimeInterval($0) } ?? .distantFuture
-        while data.count <= most, Date() < end {
+        while true {
             let n = read(fd, &buf, buf.count)
             if n < 0 && errno == EINTR { continue }
-            if n <= 0 { break }
-            if let nl = buf[0..<n].firstIndex(of: 0x0a) {
-                data.append(contentsOf: buf[0..<nl])
-                return data
-            }
-            data.append(contentsOf: buf[0..<n])
+            if n <= 0 || Date() > end { return nil }
+            let nl = buf[0..<n].firstIndex(of: 0x0a)
+            data.append(contentsOf: buf[0..<(nl ?? n)])
+            if let most, data.count > most { return nil }
+            if nl != nil { return data }
         }
-        return nil
     }
 }
 

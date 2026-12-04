@@ -732,7 +732,14 @@ enum Input {
         }
     }
 
+    // A point in the window as it is now: checked against an earlier frame, it may have
+    // shrunk since, and an event past its edge goes to whatever's there.
+    private static func inside(_ local: CGPoint, _ w: CGRect) -> CGPoint {
+        CGPoint(x: min(max(local.x, 0), max(0, w.width - 0.5)), y: min(max(local.y, 0), max(0, w.height - 0.5)))
+    }
+
     private static func send(_ type: CGEventType, at local: CGPoint, in win: Win, frame w: CGRect, n: Int64, _ src: CGEventSource?, delta: CGPoint = .zero) {
+        let local = inside(local, w)
         let p = CGPoint(x: w.minX + local.x, y: w.minY + local.y)
         guard let e = CGEvent(mouseEventSource: src, mouseType: type, mouseCursorPosition: p, mouseButton: .left) else { return }
         e.clearModifiers()  // see KeyEvent: a stale held cmd from the source would make this a cmd-click
@@ -884,6 +891,7 @@ enum Input {
 
     private static func onScreen(_ local: CGPoint, in win: Win) throws -> CGPoint {
         guard let w = win.el.frame else { throw CubError("Can't tell where that window is on screen.") }
+        let local = inside(local, w)
         let p = CGPoint(x: w.minX + local.x, y: w.minY + local.y)
         if let other = owner(at: p), other != win.pid {
             let name = NSRunningApplication(processIdentifier: other)?.localizedName ?? "another app"

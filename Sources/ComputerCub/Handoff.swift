@@ -16,37 +16,34 @@ final class Handoffs: NSObject {
     // Main thread only. Each window's panel, and the request it's for.
     private var panels: [CGWindowID: (request: Int, panel: NSPanel)] = [:]
 
-    // Any thread. What a handoff should do, and the request to wait on: see HandoffLedger.
-    func ask(window id: CGWindowID, session: pid_t?, message: String) -> (step: HandoffLedger<CGWindowID, pid_t?>.Step, request: Int) {
-        lock.lock()
-        defer { lock.unlock() }
-        let (step, request) = ledger.ask(id, session: session, message: message, now: Date())
-        return (step, request)
+    // Any thread. See HandoffLedger.
+    func ask(window id: CGWindowID, session: pid_t?, target: String, message: String) -> (step: HandoffLedger<CGWindowID, pid_t?>.Step, request: Int) {
+        locked { let (step, id) = $0.ask(id, session: session, target: target, message: message); return (step, id) }
     }
 
-    // Any thread. Whether this session's `message` was done (in a window that may since
-    // have closed) and it hasn't heard; now it has.
-    func claimDone(session: pid_t?, message: String) -> Bool {
-        lock.lock()
-        defer { lock.unlock() }
-        return ledger.claim(session: session, message: message, now: Date()) != nil
+    func claim(session: pid_t?, target: String, message: String) -> (request: Int, window: CGWindowID)? {
+        locked { $0.claim(session: session, target: target, message: message, now: Date()).map { ($0.id, $0.window) } }
     }
 
-    // Any thread. Whether request `request` is still waiting for him.
+    func heard(_ request: Int, session: pid_t?, target: String) {
+        locked { $0.heard(request, session: session, target: target) }
+    }
+
     func pending(window id: CGWindowID, request: Int) -> Bool {
+        locked { $0.pending(id, id: request) }
+    }
+
+    private func locked<T>(_ body: (inout HandoffLedger<CGWindowID, pid_t?>) -> T) -> T {
         lock.lock()
         defer { lock.unlock() }
-        return ledger.pending(id, id: request)
+        return body(&ledger)
     }
 
     // Main thread only. The panel for a request ask said to show, or the one already up.
     // Not once it's done: Mike may click Done between an agent's ask and this, and a
     // panel put back then would answer for whatever was asked next.
     func show(window id: CGWindowID, request: Int, message: String, near frame: CGRect?) {
-        lock.lock()
-        let pending = ledger.pending(id, id: request)
-        lock.unlock()
-        guard pending else { return }
+        guard pending(window: id, request: request) else { return }
         if let up = panels[id], up.request == request {
             up.panel.orderFrontRegardless()
             return
@@ -99,23 +96,15 @@ final class Handoffs: NSObject {
             sender.window?.close()
             return
         }
-        lock.lock()
-        ledger.done(id, id: request, now: Date())
-        lock.unlock()
+        locked { $0.done(id, id: request, now: Date()) }
         panels.removeValue(forKey: id)?.panel.close()
     }
 
-    // Any thread but main. True once Mike clicks Done on that request. False at the
-    // timeout, or once the agent asking has gone (`gone`): it can't hear the Done then,
-    // so it's left for its retry rather than marked heard.
-    func wait(window id: CGWindowID, request: Int, timeout: TimeInterval, gone: () -> Bool) -> Bool {
+    // Any thread but main. True once Mike clicks Done on that request, false at the timeout.
+    func wait(window id: CGWindowID, request: Int, timeout: TimeInterval) -> Bool {
         let end = Date().addingTimeInterval(timeout)
         while true {
-            if gone() { return false }
-            lock.lock()
-            let finished = ledger.finished(id, id: request)
-            lock.unlock()
-            if finished { return true }
+            if !pending(window: id, request: request) { return true }
             // Checked once more after the last sleep, so a Done during it counts.
             let left = end.timeIntervalSinceNow
             if left <= 0 { return false }

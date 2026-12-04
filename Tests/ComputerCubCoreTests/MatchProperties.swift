@@ -40,13 +40,13 @@ final class AppMatchProperties: XCTestCase {
         }
     }
 
-    // The review's case: two Dock matches beat menu bar ones, even an exact menu bar name.
-    func testSeveralInTheDockBeatTheMenuBar() {
-        let apps = [AppCandidate(name: "Alpha Chrome", bundleID: nil, executable: nil, inDock: true),
-                    AppCandidate(name: "Beta Chrome", bundleID: nil, executable: nil, inDock: true),
-                    AppCandidate(name: "Chromium", bundleID: nil, executable: nil, inDock: false),
-                    AppCandidate(name: "Chromebar", bundleID: nil, executable: nil, inDock: false)]
+    // The review's cases: two Dock matches beat partial menu bar ones, but an exact name
+    // anywhere beats a partial one, as the exact names are looked at first.
+    func testSeveralInTheDockAndAnExactName() {
+        func app(_ name: String, dock: Bool) -> AppCandidate { AppCandidate(name: name, bundleID: nil, executable: nil, inDock: dock) }
+        let apps = [app("Alpha Chrome", dock: true), app("Beta Chrome", dock: true), app("Chromium", dock: false), app("Chromebar", dock: false)]
         XCTAssertEqual(AppMatch.pick("chrome", in: apps), .several([0, 1]))
+        XCTAssertEqual(AppMatch.pick("chrome", in: apps + [app("Chrome", dock: false)]), .one(4))
     }
 
     // An exact match in the Dock always wins, and a Dock app beats a menu bar one.
@@ -55,6 +55,9 @@ final class AppMatchProperties: XCTestCase {
             let result = AppMatch.pick(q, in: apps)
             if let i = apps.indices.first(where: { apps[$0].inDock && exact(q, apps[$0]) }) {
                 return result == .one(i) ? nil : "exact Dock match \(i) lost to \(result)"
+            }
+            if let i = apps.indices.first(where: { !apps[$0].inDock && exact(q, apps[$0]) }) {
+                return result == .one(i) ? nil : "exact menu bar match \(i) lost to \(result)"
             }
             if apps.contains(where: { $0.inDock && matches(q, $0) }), case .one(let i) = result, !apps[i].inDock,
                !exact(q, apps[i]) {

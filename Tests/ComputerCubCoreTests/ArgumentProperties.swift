@@ -115,7 +115,11 @@ final class ClientSessionProperties: XCTestCase {
     // which one it is, so handing back the wrong one shows.
     func testRoutingNeverBreaksThePrivateOrRestartRules() {
         let reply = G.optional(zip(G.bool, G.bool))
-        let gen = zip(zip(G.array(anyText, max: 4), G.bool), G.bool, G.bool, G.array(reply, max: 3))
+        // Half the time a reply asking for a restart, then anything, so a restart that works
+        // and what comes after it get tried often, not once in a few hundred.
+        let replies = G.oneOf([G.array(reply, max: 3), G.optional(zip(G.bool, G.bool)).map { [(false, true), $0] }])
+        let argv = G.oneOf([G.array(anyText, max: 4), G.just(["shot", "w3"])])
+        let gen = zip(zip(argv, G.bool), G.bool, G.bool, replies)
         let app = URL(fileURLWithPath: "/fixtures/ComputerCub.app")
         forAll(gen) { first, isPrivate, hasApp, flags in
             let (argv, restarted) = first
@@ -146,6 +150,19 @@ final class ClientSessionProperties: XCTestCase {
             if !t.calls.allSatisfy({ $0.args == command }) { return "sent other args" }
             if isPrivate && t.calls.contains(where: { $0.app != nil }) { return "private could launch" }
             return nil
+        }
+    }
+
+    // A restart that worked: the retry's reply is what comes back, whatever it says, and
+    // no reply to the retry is no reply.
+    func testARetryAfterARestartIsTheAnswer() {
+        let app = URL(fileURLWithPath: "/fixtures/ComputerCub.app")
+        for second in [ClientReply(ok: true, out: "second"), ClientReply(ok: false, out: "second"), nil] {
+            var queue: [ClientReply?] = [ClientReply(ok: false, out: "first", restart: true), second]
+            let out = ClientSession.run(ClientArguments(["shot", "w3"]), isPrivate: false, app: app,
+                                        call: { _, _ in queue.removeFirst() }, local: { _ in ClientReply(ok: true, out: "local") }, restart: { _ in true })
+            XCTAssertEqual(out?.out, second?.out)
+            XCTAssertEqual(out?.ok, second?.ok)
         }
     }
 }

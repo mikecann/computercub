@@ -1407,6 +1407,8 @@ final class Commands {
         // A covered GPUI window's picture is whatever it last drew, so a shot of it could
         // show a page it has since left, and a click aimed from it would land wrong.
         if Input.isGPUI(win.pid), Input.covered(win) { Input.redraw(win) }
+        // An element with no frame isn't the whole window either.
+        if let el, el.frame == nil { throw CubError("\(target) doesn't say where it is, so there's nothing of it to shoot. Shoot the whole window.") }
         let taken = try Shot.capture(win, crop: el?.frame, maxSide: max, overlays: desk.overlays(of: win))
         desk.took(taken.map, in: win.id)
         return [taken.line, shared].compactMap { $0 }.joined(separator: "\n")
@@ -1421,51 +1423,58 @@ final class Commands {
         }
         guard !Thread.isMainThread else { throw CubError("handoff needs the ComputerCub app; run the installed `computercub`.") }
         if screenLocked { throw CubError(ScreenLock.refusal(user: userName)) }
-        let found = Result { try work.sync { () throws -> (Win, String) in
+        // The same command run again after he clicked Done: it's done, wherever that window
+        // has got to (signing in often closes it). Heard once the reply's on its way.
+        if let done = Handoffs.shared.claim(session: session, target: target, message: message) {
+            let reply = work.sync { () -> String in
+                desk.agent = agent
+                desk.session = session
+                guard let win = try? desk.window(target), win.id == done.window, win.el.isAlive else { return "\(userName)'s done; that window has closed." }
+                return finished(win)
+            }
+            Service.afterReply { Handoffs.shared.heard(done.request, session: session, target: target) }
+            return reply
+        }
+        let (win, label) = try work.sync { () throws -> (Win, String) in
             desk.agent = agent
             desk.session = session
             let w = try desk.window(target)
             return (w, desk.header(w))
-        } }
-        // A retry after he clicked Done in a window that's since closed (signing in often
-        // closes it) still hears it.
-        guard case .success(let (win, label)) = found else {
-            if Handoffs.shared.claimDone(session: session, message: message) { return "\(userName)'s done; that window has closed." }
-            return try found.get().1
         }
-        let (step, request) = Handoffs.shared.ask(window: win.id, session: session, message: message)
+        let (step, request) = Handoffs.shared.ask(window: win.id, session: session, target: target, message: message)
+        // Looking the window up put the "agent at work" mark back; it's Mike's turn in there.
+        Marks.shared.hide(win.id)
         if case .busy(let other) = step {
-            // Looking the window up put the "agent at work" mark back while he's in there.
-            Marks.shared.hide(win.id)
             throw CubError("\(userName) already has a handoff open on \(label): \"\(other)\". Wait for that one (`--wait`), then ask for this.")
         }
-        // Run again after he clicked Done, it's done: no second panel, and his window
-        // isn't pulled forward again.
-        if step != .alreadyDone {
-            work.sync {
-                desk.session = session
-                // It's Mike's turn in there, so the "agent at work" mark comes off. Not
-                // pulled forward if he clicked Done while this waited its turn: he may
-                // have moved on to another app.
-                Marks.shared.hide(win.id)
-                if Handoffs.shared.pending(window: win.id, request: request) { Input.bringForward(win) }
-            }
-            let frame = win.el.frame
-            DispatchQueue.main.sync { Handoffs.shared.show(window: win.id, request: request, message: message, near: frame) }
-            guard let wait else {
-                return "Over to \(userName) in \(label): \(message)\nThe panel stays up until they click Done. `--wait 300` waits for that."
-            }
-            guard Handoffs.shared.wait(window: win.id, request: request, timeout: wait, gone: Service.callerGone) else {
-                return "Still with \(userName) after \(Numbers.format(wait)) s. Run the same command to keep waiting."
-            }
+        let frame = win.el.frame
+        DispatchQueue.main.sync {
+            // On the main thread, where Done is clicked, so he can't click it between this
+            // check and his window coming forward, then find it pulled back in front of him.
+            guard Handoffs.shared.pending(window: win.id, request: request) else { return }
+            Input.bringForward(win)
+            Handoffs.shared.show(window: win.id, request: request, message: message, near: frame)
         }
-        return work.sync {
+        guard let wait else {
+            return "Over to \(userName) in \(label): \(message)\nThe panel stays up until they click Done. `--wait 300` waits for that."
+        }
+        guard Handoffs.shared.wait(window: win.id, request: request, timeout: wait) else {
+            return "Still with \(userName) after \(Numbers.format(wait)) s. Run the same command to keep waiting."
+        }
+        let reply = work.sync { () -> String in
             desk.session = session
             guard win.el.isAlive else { return "\(userName)'s done; \(label) has closed." }
-            let lines = Snapshot.lines(win, desk)
-            let d = SnapDiff.diff(desk.lastLook(win.id), lines)
-            desk.saw(lines, in: win.id)
-            return "\(userName)'s done.\n\(label)\(d.full ? "" : " (changes)")\n\(d.text)"
+            return finished(win)
         }
+        Service.afterReply { Handoffs.shared.heard(request, session: session, target: target) }
+        return reply
+    }
+
+    // On the work queue: what changed while Mike was in there.
+    private func finished(_ win: Win) -> String {
+        let lines = Snapshot.lines(win, desk)
+        let d = SnapDiff.diff(desk.lastLook(win.id), lines)
+        desk.saw(lines, in: win.id)
+        return "\(userName)'s done.\n\(desk.header(win))\(d.full ? "" : " (changes)")\n\(d.text)"
     }
 }

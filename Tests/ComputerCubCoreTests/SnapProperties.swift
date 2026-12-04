@@ -287,7 +287,7 @@ final class ShotPixelProperties: XCTestCase {
                 if c.x >= now.width || c.y >= now.height || c.x < 0 || c.y < 0 { return "clamped \(c) outside the window now, \(now)" }
             }
             // With no menus, every pixel is the window's, edges included.
-            if t.hang == (0, 0, 0, 0), !(xs.allSatisfy { i in ys.allSatisfy { t.map.inWindow(x: Double(i), y: Double($0)) } }) {
+            if t.hang == (0, 0, 0, 0), t.over == nil, !(xs.allSatisfy { i in ys.allSatisfy { t.map.inWindow(x: Double(i), y: Double($0)) } }) {
                 return "a whole-window shot refused one of its own pixels"
             }
             return nil

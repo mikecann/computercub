@@ -98,7 +98,8 @@ final class Desktop {
         // Only windows still open in the same app, and not from before a reboot: window
         // ids and pids start again then, and a saved w3 could name another app's window
         // that happened to get both numbers.
-        guard saved["boot"] as? Int == Self.boot else { return }
+        // (A file from before boots were saved has none, and still gets the checks below.)
+        if let boot = saved["boot"] as? Int, boot != Self.boot { return }
         var open: [Int: Int] = [:]
         for w in CGWindowListCopyWindowInfo([.optionAll], kCGNullWindowID) as? [[String: Any]] ?? [] {
             if let id = w[kCGWindowNumber as String] as? Int, let pid = w[kCGWindowOwnerPID as String] as? Int { open[id] = pid }
