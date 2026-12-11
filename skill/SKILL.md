@@ -21,10 +21,10 @@ BrowserBear for ordinary Chrome pages; ComputerCub is for everything else.
 3. `computercub click e12`, `computercub type e7 "text" [--submit]`, `computercub press <window> cmd+shift+g`,
    `computercub menu <app> "File > New Window"`, `computercub drag e19 e18` (a file onto a folder),
    `computercub move <window> x y [w h]`, `computercub scroll <window> down` (says how far down it
-   got). Apps that draw their own UI (GPUI ones: Threadbear GPUI, Zed) have no scroll area and only
+   got). Apps that draw their own UI (GPUI ones: Threadbear, Zed) have no scroll area and only
    show Accessibility what's on screen, so `scroll` sends them wheel scrolls from the background
-   instead; snap again after. Some of their controls aren't in Accessibility at all (Threadbear
-   GPUI's Settings rows): `shot` the window and `click <window> x y` the spot. A covered GPUI window
+   instead; snap again after. Some of their controls aren't in Accessibility at all (Threadbear's
+   Settings rows): `shot` the window and `click <window> x y` the spot. A covered GPUI window
    stops drawing, so `shot` and `scroll` resize it by a point and back first to get today's picture. Each answers with what changed, so don't snap again after it.
    Menu bar apps (no Dock icon, like Mikey Mouse) have no windows: `computercub menu "Mikey Mouse"`
    opens the menu under its item at the top right, lists it with `[checked]` marks and closes it, and

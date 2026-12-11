@@ -363,7 +363,7 @@ enum Input {
         }
     }
 
-    // GPUI apps (Threadbear GPUI, Zed) stop drawing a window that's covered: it still takes
+    // GPUI apps (Threadbear, Zed) stop drawing a window that's covered: it still takes
     // events, but its picture stays as it was until it's resized. Their binaries carry
     // GPUI's own view class name, which is the cheapest sure sign.
     // Kept per program file rather than per process, so a reused process number can't

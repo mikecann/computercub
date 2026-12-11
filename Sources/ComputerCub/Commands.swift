@@ -1166,7 +1166,7 @@ final class Commands {
         guard let area = scrollArea(around: el) else {
             guard let f = win.el.frame else { throw CubError("Nothing scrolls there.") }
             if isRef || !Snapshot.lines(win, desk).isEmpty {
-                // Windows that draw their own scrolling (GPUI apps such as Threadbear GPUI and
+                // Windows that draw their own scrolling (GPUI apps such as Threadbear and
                 // Zed) show buttons to Accessibility but no scroll area, and only what's on
                 // screen. They do take wheel events posted to their process, so it's those,
                 // over the element or the window's middle, with no pointer or window moved.
