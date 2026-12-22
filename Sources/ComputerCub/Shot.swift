@@ -135,6 +135,7 @@ enum Shot {
         }
         CGImageDestinationAddImage(dest, image, nil)
         guard CGImageDestinationFinalize(dest) else { throw CubError("Couldn't write \(url.path).") }
+        Captures.own(url, session: Desktop.shared.session)
         let open = overlays.contains { $0.layer >= 101 } ? "an open menu" : "what's open over it"
         return ("\(url.path) (\(image.width)×\(image.height))" + (box.composited != nil ? ", with \(open)" : ""), map)
     }
@@ -187,16 +188,7 @@ enum Shot {
 
     // Screenshots and long reads can hold anything that was on screen, so they don't
     // hang around: an hour, or `computercub clean` for right now.
-    static func sweep(olderThan age: TimeInterval = 3600) {
-        let fm = FileManager.default
-        for dir in [Paths.shots, Paths.reads] {
-            for name in (try? fm.contentsOfDirectory(atPath: dir.path)) ?? [] {
-                let url = dir.appendingPathComponent(name)
-                let modified = (try? fm.attributesOfItem(atPath: url.path)[.modificationDate] as? Date) ?? .distantPast
-                if Date().timeIntervalSince(modified) >= age { try? fm.removeItem(at: url) }
-            }
-        }
-    }
+    static func sweep() { Captures.sweep([Paths.shots, Paths.reads], olderThan: 3600) }
 
     static func safeName(_ s: String) -> String {
         String(s.lowercased().map { $0.isLetter || $0.isNumber ? $0 : "-" })

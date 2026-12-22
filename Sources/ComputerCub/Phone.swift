@@ -149,6 +149,7 @@ final class Phone {
         }
         CGImageDestinationAddImage(dest, image, nil)
         guard CGImageDestinationFinalize(dest) else { throw CubError("Couldn't write \(url.path).") }
+        Captures.own(url, session: Desktop.shared.session)
         return "\(url.path) (\(w)×\(h))"
     }
 

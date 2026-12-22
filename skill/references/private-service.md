@@ -151,6 +151,6 @@ time and full executable path/arguments against `cub_identity`. Never use a broa
 the remaining process rather than guessing. Release the desktop lease after the service exits.
 
 `COMPUTERCUB_HOME` isolates the socket and service refs, but screenshots and saved reads still
-use the shared `~/Library/Caches/ComputerCub` directory. Avoid `clean`, which deletes other
-jobs' captures too. Remove only exact artifacts returned to this job, then remove its private
+use the shared `~/Library/Caches/ComputerCub` directory. Avoid `clean`: in a bundle
+from before 23 Dec 2026 it deletes other jobs' captures too. Remove only exact artifacts returned to this job, then remove its private
 directory and copied bundle after its server has exited and their ownership is confirmed.

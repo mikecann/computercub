@@ -82,7 +82,8 @@ ComputerCub: computer use for your Mac. Agents use its apps through the Accessib
                                               holds; press takes home, return, delete, tab
   computercub doctor                          permissions and displays
   computercub setup                           the window that walks through the permissions
-  computercub clean                           delete screenshots and saved reads now
+  computercub clean [--all]                   delete your screenshots and saved reads now;
+                                              --all takes other sessions' too
   computercub quit                            stop the background app
   computercub --local <command>              explicitly run in this process (development)
 
@@ -147,8 +148,9 @@ final class Commands {
         }
         if cmd == "doctor" { return doctor() }
         if cmd == "clean" {
-            Shot.sweep(olderThan: 0)
-            return "Deleted ComputerCub's screenshots and saved reads."
+            let (deleted, left) = Captures.clean([Paths.shots, Paths.reads], session: desk.session, all: a.has("all"))
+            return "Deleted \(deleted) screenshots and saved reads, \(a.has("all") ? "everyone's" : "all yours")."
+                + (left == 0 ? "" : " Left \(left) that other sessions may be using; they go within the hour.")
         }
         guard AXIsProcessTrusted() else {
             throw CubError("ComputerCub doesn't have Accessibility yet. System Settings › Privacy & Security › Accessibility, turn on ComputerCub, then try again.")
@@ -333,6 +335,7 @@ final class Commands {
             try FileManager.default.createDirectory(at: Paths.reads, withIntermediateDirectories: true)
             let url = Paths.reads.appendingPathComponent("\(Shot.safeName(win.appName))-\(Shot.stamp()).txt")
             try text.write(to: url, atomically: true, encoding: .utf8)
+            Captures.own(url, session: desk.session)
             // The links are what a ref read is often for, so they make the cut either way.
             let tail = links.isEmpty ? "" : "\n## Links\n" + links.joined(separator: "\n")
             return "\(header)\n\(text.prefix(1500))\n… \(text.count) characters in all, saved to \(url.path) (deleted after an hour)\(tail)"

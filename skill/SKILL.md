@@ -60,7 +60,7 @@ BrowserBear for ordinary Chrome pages; ComputerCub is for everything else.
 7. `computercub shot <window|ref>` only when you need to see it. For a window with no refs, `click`,
    `swipe` and `type` take a window and positions from your last shot of it, as under iPhone Mirroring. It's that window only, plus
    any menu or popover it has open; run `computercub clean` when you're done with personal
-   screenshots. `snap` lists open menus and popovers too, and says when a menu is on screen
+   screenshots (it deletes only yours; `--all` takes other agents' too, so leave that to Mike). `snap` lists open menus and popovers too, and says when a menu is on screen
    but can't be read yet, so no `[menu]` means no menu.
 8. Screen Sharing (and other remote-desktop windows) passes keys on to the other computer by key,
    so `type` and `press` send real keys. Lowercase letters, digits, space and Return work from the
