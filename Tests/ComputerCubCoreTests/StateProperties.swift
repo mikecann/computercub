@@ -105,13 +105,14 @@ final class PictureChangeProperties: XCTestCase {
     // Any rect, even one off the picture, inverted, or not a number, gives an answer.
     func testAnyPartGivesAnAnswer() {
         let odd = G.element([CGFloat.nan, .infinity, -.infinity, 1e300, -1e300, 0, 0.5])
-        forAll(zip(picture, odd, odd, odd)) { pic, x, y, s in
+        // In small steps, because CI's compiler gave up on it as one expression.
+        let inside = { (r: CGRect) -> Bool in r.minX >= 0 && r.minY >= 0 && r.maxX <= 1 && r.maxY <= 1 }
+        forAll(zip(picture, odd, odd, odd)) { made -> Bool in
+            let (pic, x, y, s) = made
             _ = PictureChange.moved(pic.1, pic.2, width: pic.0, part: CGRect(x: x, y: y, width: s, height: s))
             // And the parts made from odd AX frames are always inside the picture.
             let el = CGRect(x: x, y: y, width: s, height: s), win = CGRect(x: 0, y: 0, width: 800, height: 600)
-            return [PictureChange.column(of: el, in: win), PictureChange.band(of: el, in: win)].allSatisfy {
-                $0.minX >= 0 && $0.minY >= 0 && $0.maxX <= 1 && $0.maxY <= 1
-            }
+            return inside(PictureChange.column(of: el, in: win)) && inside(PictureChange.band(of: el, in: win))
         }
     }
 
