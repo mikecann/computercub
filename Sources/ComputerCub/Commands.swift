@@ -24,11 +24,12 @@ ComputerCub: computer use for your Mac. Agents use its apps through the Accessib
                                               their full address (→ https://…)
   computercub read <window|ref>               the words in a window or element; a ref
                                               also lists its links' addresses
-  computercub click <ref> [--double] [--mouse] [--pointer]
+  computercub click <ref> [--double] [--right] [--mouse] [--pointer]
                                               --mouse sends a click to the window, pointer
                                               untouched; --pointer uses the real one and
-                                              leaves the window in front
-  computercub click <window> <x> <y> [--double] [--pointer]
+                                              leaves the window in front. --right opens a
+                                              right-click menu, pointer untouched
+  computercub click <window> <x> <y> [--double] [--right] [--pointer]
                                               for windows with no refs: a spot in the window's
                                               last shot, in that picture's pixels
   computercub swipe <window> <x> <y> <x2> <y2> [--pointer]
@@ -173,8 +174,10 @@ final class Commands {
             return try snap(try a.at(0, "a window"), full: a.has("full"), all: a.has("all"))
         case "read": return try read(try a.at(0, "a window or ref"))
         case "click":
-            if a.pos.count > 1 { return try click(try a.at(0, "a window"), Array(a.pos.dropFirst()), double: a.has("double"), pointer: a.has("pointer")) }
-            return try click(try a.at(0, "a ref"), mouse: a.has("mouse"), double: a.has("double"), pointer: a.has("pointer"))
+            let right = a.has("right")
+            if right && (a.has("double") || a.has("pointer")) { throw CubError("--right is a single click sent to the window, so leave out --double and --pointer.") }
+            if a.pos.count > 1 { return try click(try a.at(0, "a window"), Array(a.pos.dropFirst()), double: a.has("double"), right: right, pointer: a.has("pointer")) }
+            return try click(try a.at(0, "a ref"), mouse: a.has("mouse"), double: a.has("double"), right: right, pointer: a.has("pointer"))
         case "swipe": return try swipe(try a.at(0, "a window"), Array(a.pos.dropFirst()), pointer: a.has("pointer"))
         case "type":
             let target = try a.at(0, "a ref or window")
@@ -418,9 +421,13 @@ final class Commands {
         return (sheet, host)
     }
 
-    private func click(_ ref: String, mouse: Bool, double: Bool, pointer: Bool) throws -> String {
+    private func click(_ ref: String, mouse: Bool, double: Bool, right: Bool, pointer: Bool) throws -> String {
         let (el, win) = try desk.lookup(ref)
         return try acting(win) {
+            if right {
+                try Input.post(click: el, in: win, double: false, right: true)
+                return "Right-clicked \(ref) in the window, so the pointer didn't move. Its menu is in the next snap or shot; Escape closes it."
+            }
             // A double-click opens things, and most rows say so through AXOpen on their
             // cell, so try that before borrowing Mike's pointer.
             if double && !mouse && !pointer, let target = openable(el) {
@@ -459,20 +466,21 @@ final class Commands {
 
     // For windows with nothing in Accessibility, where a position in a shot is all there is
     // to aim at. A plain AX press can't exist here, so it's --mouse's route by default.
-    private func click(_ target: String, _ numbers: [String], double: Bool, pointer: Bool) throws -> String {
+    private func click(_ target: String, _ numbers: [String], double: Bool, right: Bool, pointer: Bool) throws -> String {
         let win = try desk.window(target)
         guard let v = Numbers.parse(numbers, counts: [2]) else {
             throw CubError("Give x and y from the window's last shot: `computercub click \(target) 120 340`.")
         }
         let p = try shotPoint(win, target, x: v[0], y: v[1])
-        let at = "\(fmt(v[0])),\(fmt(v[1]))", done = double ? "Double-clicked" : "Clicked"
+        let at = "\(fmt(v[0])),\(fmt(v[1]))", done = right ? "Right-clicked" : double ? "Double-clicked" : "Clicked"
         return try acting(win) {
             if pointer {
                 try Input.click(at: p, in: win, double: double)
                 return "\(done) \(at) with \(userName)'s pointer."
             }
             Input.focusBehind(win)
-            Input.post(clickAt: p, in: win, double: double, hold: Input.positionHold)
+            Input.post(clickAt: p, in: win, double: double, right: right, hold: Input.positionHold)
+            if right { return "\(done) \(at) in the window, so the pointer didn't move. Take a shot to see its menu; Escape closes it." }
             return "\(done) \(at) with a click sent to the window, so the pointer didn't move. If a shot shows it didn't land, --pointer uses the real one, which takes \(userName)'s pointer."
         }
     }

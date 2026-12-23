@@ -633,7 +633,7 @@ enum Input {
     // 91, 92 and 51, giving the point inside it with the private CGEventSetWindowLocation,
     // and posting through SkyLight, as Warp, cua and agent-desktop do. Native hover can't be
     // done this way: tracking areas follow the real cursor, not posted moves.
-    static func post(click el: AXUIElement, in win: Win, double: Bool) throws {
+    static func post(click el: AXUIElement, in win: Win, double: Bool, right: Bool = false) throws {
         reveal(el, in: win)
         guard let f = el.frame, f.width > 0, f.height > 0, let w = win.el.frame else { throw CubError("Can't tell where that is in its window.") }
         guard shown(el, in: win) else {
@@ -650,20 +650,20 @@ enum Input {
             throw CubError("Something else is at that spot (\(what.isEmpty ? "another element" : what)), so a click would land there. Not clicking.")
         }
         focusBehind(win)
-        post(clickAt: CGPoint(x: p.x - w.minX, y: p.y - w.minY), in: win, double: double)
+        post(clickAt: CGPoint(x: p.x - w.minX, y: p.y - w.minY), in: win, double: double, right: right)
     }
 
     // The same click at a point in the window, for windows with nothing to aim at (iPhone
     // Mirroring draws its whole window itself).
-    static func post(clickAt local: CGPoint, in win: Win, double: Bool, hold: useconds_t = 10_000) {
+    static func post(clickAt local: CGPoint, in win: Win, double: Bool, right: Bool = false, hold: useconds_t = 10_000) {
         guard let w = win.el.frame else { return }
         let src = CGEventSource(stateID: .privateState)
         send(.mouseMoved, at: local, in: win, frame: w, n: 0, src)
         usleep(15_000)
         for n in 1...(double ? 2 : 1) {
-            send(.leftMouseDown, at: local, in: win, frame: w, n: Int64(n), src)
+            send(right ? .rightMouseDown : .leftMouseDown, at: local, in: win, frame: w, n: Int64(n), src)
             usleep(hold)
-            send(.leftMouseUp, at: local, in: win, frame: w, n: Int64(n), src)
+            send(right ? .rightMouseUp : .leftMouseUp, at: local, in: win, frame: w, n: Int64(n), src)
             usleep(30_000)
         }
     }
@@ -743,11 +743,12 @@ enum Input {
         let w = win.el.frame ?? frame
         let local = inside(local, w)
         let p = CGPoint(x: w.minX + local.x, y: w.minY + local.y)
-        guard let e = CGEvent(mouseEventSource: src, mouseType: type, mouseCursorPosition: p, mouseButton: .left) else { return }
+        let button: CGMouseButton = type == .rightMouseDown || type == .rightMouseUp ? .right : .left
+        guard let e = CGEvent(mouseEventSource: src, mouseType: type, mouseCursorPosition: p, mouseButton: button) else { return }
         e.clearModifiers()  // see KeyEvent: a stale held cmd from the source would make this a cmd-click
         e.setIntegerValueField(.mouseEventClickState, value: n)
         e.setIntegerValueField(.mouseEventSubtype, value: 3)  // NSEventSubtypeTouch, so it isn't read as a tablet
-        e.setDoubleValueField(.mouseEventPressure, value: type == .leftMouseUp || type == .mouseMoved ? 0 : 1)
+        e.setDoubleValueField(.mouseEventPressure, value: [.leftMouseUp, .rightMouseUp, .mouseMoved].contains(type) ? 0 : 1)
         // A real drag says how far it moved since the last event; posted ones say nothing
         // unless told.
         e.setDoubleValueField(.mouseEventDeltaX, value: delta.x)

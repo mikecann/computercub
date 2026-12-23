@@ -41,7 +41,8 @@ BrowserBear for ordinary Chrome pages; ComputerCub is for everything else.
    When a plain `click` does nothing, `--mouse` sends a mouse click to the window itself:
    Mike's pointer doesn't move and the window stays in the background. `--pointer` uses
    his real pointer and brings the window forward, so it's the last resort, for when
-   `--mouse` changed nothing (hover-only controls in Mac apps need it). A plain `click`
+   `--mouse` changed nothing (hover-only controls in Mac apps need it). `click --right` opens a
+   right-click menu the same background way; Escape closes it. A plain `click`
    flips System Settings switches, and `click --double` opens things (a Finder sidebar
    item, a file). For a web page's "Choose files", use `browserbear upload`. Don't write
    your own mouse-event tool: it takes his pointer.
