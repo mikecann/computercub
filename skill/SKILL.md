@@ -6,7 +6,11 @@ description: ComputerCub, computer use for your Mac. Drive Mac apps (Finder, Sys
 # ComputerCub
 
 `computercub` reads windows through the macOS Accessibility API and acts on them by ref. Use
-BrowserBear for ordinary Chrome pages; ComputerCub is for everything else.
+BrowserBear for ordinary Chrome pages and ComputerCub for everything else.
+
+**Testing an app?** Never send test clicks or keys to Mike's live apps, even with `--mouse`
+or while he's away. Run input tests on Tinker Desk's desktop via `ssh tinker-desk '~/.local/bin/desk "<cmd>"'`.
+For Convex repos use their CI instead. You can still operate an app to do what Mike asked.
 
 1. `computercub windows [app]` to find the window. Name it as `w3`, `Finder`, or an app plus
    part of its title: `"Chrome:Michael"` (Chrome titles end with the profile name).
@@ -31,15 +35,15 @@ BrowserBear for ordinary Chrome pages; ComputerCub is for everything else.
    `computercub menu "Mikey Mouse" "Scroll Speed > Fast"` picks an item. `--extra` does the same for a Dock app's item.
    If it says the item isn't in the menu bar, that's System Settings › Menu Bar › Allow in the Menu Bar, Mike's to switch on. In a file picker,
    cmd+shift+g opens Go to Folder for hidden places like ~/Library. Quote keys with brackets or `?` (`press w3 'cmd+['`): zsh reads them as a file pattern.
-4. Windows stay in the background, so Mike keeps his focus. `press` runs a cmd shortcut by
+4. ComputerCub tries to leave focus where it is. `press` runs a cmd shortcut by
    pressing its menu item, Return and Escape as the control's Confirm and Cancel (Escape on a
    Save or Open sheet presses its Cancel button), and other keys go to the app directly.
    When none of that can reach it (a greyed-out item, a file picker's own shortcuts), it
    says "Not sent" rather than taking his focus. Then click a button for it if there is
    one; add `--front` (on `press`, `type` or `scroll`) only when it's worth interrupting him.
    Prefer a `click` on a button over a shortcut when there's one.
-   When a plain `click` does nothing, `--mouse` sends a mouse click to the window itself:
-   Mike's pointer doesn't move and the window stays in the background. `--pointer` uses
+   When a plain `click` does nothing, `--mouse` sends a mouse click directly to the window.
+   The pointer stays put, but the click can switch panes or bring the app forward. `--pointer` uses
    his real pointer and brings the window forward, so it's the last resort, for when
    `--mouse` changed nothing (hover-only controls in Mac apps need it). `click --right` opens a
    right-click menu the same background way; Escape closes it. A plain `click`
@@ -111,7 +115,7 @@ ask Mike to look at his phone, then run it again.
 - Drive it with positions from its last shot, in that picture's pixels: `computercub click "iPhone Mirroring" x y`,
   `computercub swipe "iPhone Mirroring" x y x2 y2`, and `computercub type "iPhone Mirroring" "text" [--submit]` after
   tapping the field. `computercub press "iPhone Mirroring" cmd+1` goes Home, `cmd+2` opens the app switcher, `cmd+3` Search.
-  All of it runs from the background, so Mike keeps his pointer, keyboard and front app. `--pointer` and `--front` take them
+  Use these commands from the background. `--pointer` and `--front` take the pointer or focus
   from him, so on the mirror they're refused while he's used the Mac in the last two minutes; don't get round that with
   osascript or your own events. When a tap misses, send it again the same way: the first one after it connects often gets eaten.
 - `type` sends short text as real keys, as a keyboard plugged into the phone would. Long text (over 60 characters),
